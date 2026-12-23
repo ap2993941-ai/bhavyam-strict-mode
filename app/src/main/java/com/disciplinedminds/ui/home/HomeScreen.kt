@@ -4,391 +4,594 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Coffee
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.disciplinedminds.R
-import com.disciplinedminds.ui.components.bounceClick
-import kotlin.math.cos
-import kotlin.math.sin
+import com.disciplinedminds.focus.BreakScheduleCalculator
+import com.disciplinedminds.ui.theme.SkyBackground
+import com.disciplinedminds.ui.theme.SkyBorder
+import com.disciplinedminds.ui.theme.SkyChipBg
+import com.disciplinedminds.ui.theme.SkyPrimary
+import com.disciplinedminds.ui.theme.SkyPrimaryDeep
+import com.disciplinedminds.ui.theme.SkySuccessBg
+import com.disciplinedminds.ui.theme.SkySuccessText
+import com.disciplinedminds.ui.theme.SkyTextPrimary
+import com.disciplinedminds.ui.theme.SkyTextSecondary
+import com.disciplinedminds.ui.theme.SkyWarningBg
+import com.disciplinedminds.ui.theme.SkyWarningText
 
-private val DurationOptions = listOf(30, 60, 90, 120)
+private val PresetOptions = listOf(
+    25 to "25m",
+    45 to "45m",
+    60 to "1h",
+    120 to "2h",
+    180 to "3h",
+    300 to "5h",
+    480 to "8h",
+    600 to "10h"
+)
 
+/**
+ * Pastel sky-blue Home screen with:
+ * - Custom time picker up to 10 hours + quick presets
+ * - NO "+15 min" button
+ * - NO "My Tree" or plant gamification
+ * - NO Emergency Mode / NO cancel/pause bypass during Strict Mode
+ * - Automatic break schedule preview for 3h-10h Strict sessions
+ */
 @Composable
 fun HomeScreen(
     uiState: HomeUiState,
-    selectedDuration: Int,
-    onDurationSelected: (Int) -> Unit,
+    selectedHours: Int,
+    selectedMinutes: Int,
+    onDurationChange: (Int, Int) -> Unit,
+    onPresetSelected: (Int) -> Unit,
     onStartTimer: () -> Unit,
-    onStopTimer: () -> Unit,
-    onExtendTimer: () -> Unit,
-    onToggleStudyMode: (Boolean) -> Unit, // kept for future use
-    onManageApps: () -> Unit,
+    onStopNonStrictTimer: () -> Unit,
     onStrictModeChange: (Boolean) -> Unit,
-    onManualRefresh: () -> Unit // kept for future use
+    onManageApps: () -> Unit
 ) {
     var showConfirmDialog by remember { mutableStateOf(false) }
-    
-    // Premium gradient background
-    val gradient = Brush.linearGradient(
-        colors = listOf(
-            Color(0xFF1a1a2e),
-            Color(0xFF16213e),
-            Color(0xFF0f3460)
-        ),
-        start = Offset(0f, 0f),
-        end = Offset(1000f, 1000f)
-    )
-    
-    Box(
-        modifier = Modifier.fillMaxSize()
-    ) {
-        // Background with gradient and circular accents
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            // Base gradient
-            drawRect(brush = gradient)
-            
-            // Circular accent shapes for depth
-            drawCircle(
-                color = Color(0x20DC2626),
-                radius = 150.dp.toPx(),
-                center = Offset(size.width + 100.dp.toPx(), -100.dp.toPx())
-            )
-            
-            drawCircle(
-                color = Color(0x15EF4444),
-                radius = 200.dp.toPx(),
-                center = Offset(-150.dp.toPx(), size.height + 150.dp.toPx())
-            )
-            
-            drawCircle(
-                color = Color(0x10DC2626),
-                radius = 100.dp.toPx(),
-                center = Offset(-50.dp.toPx(), 100.dp.toPx())
-            )
-            
-            // Overlay gradient for texture
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color(0x20DC2626),
-                        Color(0x00DC2626),
-                        Color(0x30EF4444)
-                    ),
-                    start = Offset(0f, 0f),
-                    end = Offset(size.width, size.height)
-                )
-            )
-        }
-        
-        // Content overlay
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 28.dp)
-        ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // Brand title minimal
-            Text(
-                text = "BHAVYAM",
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-                letterSpacing = 0.5.sp
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = if (uiState.isTimerActive) "Focused session in progress" else "Select a duration & begin",
-                fontSize = 13.sp,
-                color = Color.White.copy(alpha = 0.75f)
-            )
-            Spacer(modifier = Modifier.height(28.dp))
-            CircularTimerCard(
-                uiState = uiState,
-                selectedDuration = selectedDuration,
-                onDurationSelected = onDurationSelected,
-                onStartTimer = { showConfirmDialog = true },
-                onStopTimer = onStopTimer,
-                onExtendTimer = onExtendTimer,
-                onStrictModeChange = onStrictModeChange
-            )
-            Spacer(modifier = Modifier.height(28.dp))
-            ManageAppsAction(onManageApps)
-            Spacer(modifier = Modifier.height(12.dp))
-        }
-        }
-    }
-    
-    if (showConfirmDialog) {
-        StartTimerConfirmDialog(
-            duration = selectedDuration,
-            strict = uiState.isStrictMode,
-            onConfirm = {
-                showConfirmDialog = false
-                onStartTimer()
-            },
-            onDismiss = { showConfirmDialog = false }
-        )
-    }
-}
 
-@Composable
-private fun CircularTimerCard(
-    uiState: HomeUiState,
-    selectedDuration: Int,
-    onDurationSelected: (Int) -> Unit,
-    onStartTimer: () -> Unit,
-    onStopTimer: () -> Unit,
-    onExtendTimer: () -> Unit,
-    onStrictModeChange: (Boolean) -> Unit
-) {
-    Card(
+    Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .shadow(8.dp, RoundedCornerShape(28.dp)),
-        shape = RoundedCornerShape(28.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            .fillMaxSize()
+            .background(SkyBackground)
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Column(
+        // Header row matching pastel aesthetic
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "BHAVYAM Focus",
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SkyTextPrimary
+                )
+                Text(
+                    text = when {
+                        uiState.activeBreak != null -> "Break in progress"
+                        uiState.isStrictLocked -> "Strict Mode active"
+                        uiState.isTimerActive -> "Focus session active"
+                        else -> "Stay calm, stay focused"
+                    },
+                    fontSize = 13.sp,
+                    color = SkyTextSecondary
+                )
+            }
+            Surface(
+                color = when {
+                    uiState.activeBreak != null -> SkySuccessBg
+                    uiState.isTimerActive -> SkyChipBg
+                    else -> Color.White
+                },
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.border(1.dp, SkyBorder, RoundedCornerShape(50))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (uiState.activeBreak != null) Icons.Rounded.Coffee else Icons.Rounded.Shield,
+                        contentDescription = null,
+                        tint = if (uiState.activeBreak != null) SkySuccessText else SkyPrimaryDeep,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = when {
+                            uiState.activeBreak != null -> "Break"
+                            uiState.isStrictLocked -> "Strict"
+                            uiState.isTimerActive -> "Active"
+                            else -> "Ready"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (uiState.activeBreak != null) SkySuccessText else SkyPrimaryDeep
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
+
+        // Main circular timer card
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .border(1.dp, SkyBorder, RoundedCornerShape(28.dp)),
+            shape = RoundedCornerShape(28.dp),
+            color = Color.White,
+            shadowElevation = 2.dp
         ) {
-            // Header
-            Text(
-                text = if (uiState.isTimerActive) "FOCUS MODE" else "READY TO FOCUS",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-                letterSpacing = 1.5.sp
-            )
-            
-            Spacer(modifier = Modifier.height(32.dp))
-            
-            // Circular Progress
-            CircularTimer(
-                timeText = uiState.timerDisplay,
-                progress = calculateProgress(uiState),
-                isActive = uiState.isTimerActive
-            )
-            
-            Spacer(modifier = Modifier.height(32.dp))
-            
-            if (!uiState.isTimerActive) {
-                // Duration Selection
-                Text(
-                    text = "Choose your focus duration",
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                    modifier = Modifier.padding(bottom = 16.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                PastelCircularTimer(
+                    timeText = uiState.timerDisplay,
+                    progress = if (uiState.isTimerActive) uiState.progress else 1f,
+                    isActive = uiState.isTimerActive,
+                    isBreak = uiState.activeBreak != null,
+                    subLabel = when {
+                        uiState.activeBreak != null -> "Break ends in"
+                        uiState.isTimerActive -> "remaining"
+                        else -> BreakScheduleCalculator.formatDuration(uiState.selectedTotalMinutes)
+                    }
                 )
-                
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    DurationOptions.forEach { duration ->
-                        ModernDurationButton(
-                            duration = duration,
-                            isSelected = duration == selectedDuration,
-                            onClick = { onDurationSelected(duration) },
+
+                if (uiState.isTimerActive && uiState.activeBreak != null) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Surface(
+                        color = SkySuccessBg,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Strict Mode paused for your ${uiState.activeBreak.durationMinutes}m break. Alarm rings when break ends.",
+                            fontSize = 12.sp,
+                            color = SkySuccessText,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
+                    }
+                } else if (uiState.isTimerActive && uiState.nextBreakCountdownLabel != null) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Surface(
+                        color = SkyChipBg,
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text(
+                            text = uiState.nextBreakCountdownLabel!!,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SkyPrimaryDeep,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(22.dp))
+
+                if (!uiState.isTimerActive) {
+                    // Quick Presets
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PresetOptions.forEach { (minutes, label) ->
+                            val selected = uiState.selectedTotalMinutes == minutes
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { onPresetSelected(minutes) },
+                                color = if (selected) SkyPrimary else SkyChipBg,
+                                shape = RoundedCornerShape(50)
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) Color.White else SkyPrimaryDeep,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // Custom Hours & Minutes Picker (up to 10 hours)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        DurationStepper(
+                            label = "Hours",
+                            value = selectedHours,
+                            unit = "h",
+                            onDecrement = { onDurationChange((selectedHours - 1).coerceAtLeast(0), selectedMinutes) },
+                            onIncrement = { onDurationChange((selectedHours + 1).coerceAtMost(10), selectedMinutes) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        DurationStepper(
+                            label = "Minutes",
+                            value = selectedMinutes,
+                            unit = "m",
+                            onDecrement = {
+                                val nextMin = if (selectedMinutes >= 5) selectedMinutes - 5 else 0
+                                onDurationChange(selectedHours, nextMin)
+                            },
+                            onIncrement = {
+                                if (selectedHours < 10) {
+                                    val nextMin = (selectedMinutes + 5).coerceAtMost(55)
+                                    onDurationChange(selectedHours, nextMin)
+                                }
+                            },
                             modifier = Modifier.weight(1f)
                         )
                     }
-                }
-                
-                Spacer(modifier = Modifier.height(16.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Strict Mode", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                        Text(
-                            "No stop until time ends. Only phone calls stay open.",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                        )
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // Strict Mode toggle card
+                    Surface(
+                        color = SkyBackground,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, SkyBorder, RoundedCornerShape(18.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Strict Mode",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    color = SkyTextPrimary
+                                )
+                                Text(
+                                    text = "Silences notifications & locks blocked apps until session ends.",
+                                    fontSize = 12.sp,
+                                    color = SkyTextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = uiState.isStrictMode,
+                                onCheckedChange = onStrictModeChange,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = SkyPrimary,
+                                    uncheckedThumbColor = Color.White,
+                                    uncheckedTrackColor = SkyBorder
+                                )
+                            )
+                        }
                     }
-                    androidx.compose.material3.Switch(checked = uiState.isStrictMode, onCheckedChange = onStrictModeChange)
-                }
 
-                Spacer(modifier = Modifier.height(24.dp))
-                
-                // Start Button
-                Button(
-                    onClick = onStartTimer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(60.dp)
-                        .bounceClick(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary
-                    )
-                ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_timer),
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = "START FOCUS",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        letterSpacing = 1.sp
-                    )
-                }
-            } else {
-                // Timer Active Controls
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // Extend Button
+                    // Auto Break Preview (only for Strict Mode 3h-10h)
+                    if (uiState.isStrictMode) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val hasBreaks = uiState.selectedTotalMinutes >= BreakScheduleCalculator.AUTO_BREAK_THRESHOLD_MINUTES
+                        Surface(
+                            color = if (hasBreaks) SkySuccessBg.copy(alpha = 0.75f) else SkyChipBg.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Coffee,
+                                    contentDescription = null,
+                                    tint = if (hasBreaks) SkySuccessText else SkyPrimaryDeep,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = BreakScheduleCalculator.formatSummary(uiState.selectedTotalMinutes),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (hasBreaks) SkySuccessText else SkyPrimaryDeep
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(20.dp))
+
                     Button(
-                        onClick = onExtendTimer,
+                        onClick = { showConfirmDialog = true },
                         modifier = Modifier
-                            .weight(1f)
-                            .height(56.dp)
-                            .bounceClick(),
+                            .fillMaxWidth()
+                            .height(54.dp),
                         shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant
-                        )
+                        colors = ButtonDefaults.buttonColors(containerColor = SkyPrimary)
                     ) {
-                        Text(
-                            text = "+15",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    
-                    // Stop Button (not shown while strict mode is locked)
-                    if (!uiState.isStrictLocked) Button(
-                        onClick = onStopTimer,
-                        modifier = Modifier
-                            .weight(2f)
-                            .height(56.dp)
-                            .bounceClick(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFEF4444)
-                        )
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_close),
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "STOP",
+                            text = "Start Focus",
                             fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else if (uiState.isStrictLocked) {
+                    // NO cancel, NO pause, NO +15 min button while Strict Mode is active
+                    Surface(
+                        color = SkyWarningBg.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = SkyWarningText,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Strict Mode locked until timer completes",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SkyWarningText
+                            )
+                        }
+                    }
+                    if (uiState.breakWindows.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Scheduled breaks: ${uiState.breakWindows.joinToString(", ") { "${it.durationMinutes}m" }}",
+                            fontSize = 12.sp,
+                            color = SkyTextSecondary
+                        )
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onStopNonStrictTimer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Text(
+                            text = "End Session",
                             fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            letterSpacing = 1.sp
+                            color = SkyPrimaryDeep
                         )
                     }
                 }
             }
         }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // Compact Apps summary card linking directly to Apps to Block
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, SkyBorder, RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(22.dp))
+                .clickable(onClick = onManageApps),
+            shape = RoundedCornerShape(22.dp),
+            color = Color.White,
+            shadowElevation = 1.dp
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(SkyChipBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Apps,
+                        contentDescription = null,
+                        tint = SkyPrimaryDeep
+                    )
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Apps to Block",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkyTextPrimary
+                    )
+                    Text(
+                        text = "${uiState.blockedAppsCount} blocked · ${uiState.studyAppsCount} study apps pinned",
+                        fontSize = 12.sp,
+                        color = SkyTextSecondary
+                    )
+                }
+                Surface(
+                    color = SkyChipBg,
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        text = "Manage",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkyPrimaryDeep,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+
+    if (showConfirmDialog) {
+        val durationLabel = BreakScheduleCalculator.formatDuration(uiState.selectedTotalMinutes)
+        val breaksSummary = if (uiState.isStrictMode) {
+            BreakScheduleCalculator.formatSummary(uiState.selectedTotalMinutes)
+        } else null
+
+        AlertDialog(
+            onDismissRequest = { showConfirmDialog = false },
+            containerColor = Color.White,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    text = "Start $durationLabel Focus?",
+                    fontWeight = FontWeight.Bold,
+                    color = SkyTextPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = buildString {
+                        append("Selected apps will stay blocked for $durationLabel.")
+                        if (uiState.isStrictMode) {
+                            append("\n\nStrict Mode: No cancel or pause until the timer ends, and notifications are silenced.")
+                            if (breaksSummary != null) {
+                                append("\n\n$breaksSummary")
+                            }
+                        }
+                    },
+                    color = SkyTextSecondary,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConfirmDialog = false
+                        onStartTimer()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = SkyPrimary)
+                ) {
+                    Text("Start", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmDialog = false }) {
+                    Text("Cancel", color = SkyTextSecondary)
+                }
+            }
+        )
     }
 }
 
 @Composable
-private fun CircularTimer(
+private fun PastelCircularTimer(
     timeText: String,
     progress: Float,
-    isActive: Boolean
+    isActive: Boolean,
+    isBreak: Boolean,
+    subLabel: String
 ) {
     val animatedProgress by animateFloatAsState(
         targetValue = progress,
-        animationSpec = tween(durationMillis = 800),
-        label = "progress"
+        animationSpec = tween(durationMillis = 600),
+        label = "timerProgress"
     )
-    
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
-    
+    val ringColor = if (isBreak) SkySuccessText else SkyPrimary
+    val trackColor = if (isBreak) SkySuccessBg else SkyChipBg
+
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier.size(240.dp)
+        modifier = Modifier.size(216.dp)
     ) {
-        Canvas(modifier = Modifier.size(240.dp)) {
-            val strokeWidth = 20.dp.toPx()
+        Canvas(modifier = Modifier.size(216.dp)) {
+            val strokeWidth = 16.dp.toPx()
             val radius = (size.minDimension - strokeWidth) / 2
             val center = Offset(size.width / 2, size.height / 2)
-            
-            // Background circle
             drawCircle(
-                color = surfaceVariant,
+                color = trackColor,
                 radius = radius,
                 center = center,
                 style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
             )
-            
-            // Progress arc
-            if (isActive && animatedProgress > 0) {
+            if (animatedProgress > 0f) {
                 drawArc(
-                    color = primaryColor,
+                    color = ringColor,
                     startAngle = -90f,
                     sweepAngle = 360f * animatedProgress,
                     useCenter = false,
@@ -398,362 +601,65 @@ private fun CircularTimer(
                 )
             }
         }
-        
-        // Time text in center
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = timeText,
-                fontSize = 48.sp,
+                fontSize = if (timeText.length > 5) 36.sp else 44.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                letterSpacing = 2.sp
+                color = if (isBreak) SkySuccessText else SkyTextPrimary
             )
-            if (isActive) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "remaining",
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                )
-            }
+            Text(
+                text = subLabel,
+                fontSize = 13.sp,
+                color = if (isBreak) SkySuccessText else SkyTextSecondary,
+                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal
+            )
         }
     }
 }
 
 @Composable
-private fun ModernDurationButton(
-    duration: Int,
-    isSelected: Boolean,
-    onClick: () -> Unit,
+private fun DurationStepper(
+    label: String,
+    value: Int,
+    unit: String,
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val backgroundColor = if (isSelected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant
-    }
-    val textColor = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface
-    
-    val label = when (duration) {
-        30 -> "30m"
-        60 -> "1h"
-        90 -> "1.5h"
-        120 -> "2h"
-        else -> "${duration}m"
-    }
-    
-    Box(
-        modifier = modifier
-            .height(52.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(backgroundColor)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            fontSize = 15.sp,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-            color = textColor
-        )
-    }
-}
-
-private fun calculateProgress(uiState: HomeUiState): Float {
-    if (!uiState.isTimerActive || uiState.totalDurationMinutes == 0) return 0f
-    
-    val remainingSeconds = (uiState.remainingTimeMillis / 1000).toFloat()
-    val totalSeconds = (uiState.totalDurationMinutes * 60).toFloat()
-    
-    return if (totalSeconds > 0) {
-        (remainingSeconds / totalSeconds).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-}
-
-@Composable
-private fun StartTimerConfirmDialog(
-    duration: Int,
-    strict: Boolean,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val durationText = when (duration) {
-        30 -> "30 minutes"
-        60 -> "1 hour"
-        90 -> "1 hour 30 minutes"
-        120 -> "2 hours"
-        else -> "$duration minutes"
-    }
-    
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Start Focus Timer?",
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Text(
-                text = "This will start a $durationText focus session and block all locked apps. You won't be able to access them until the timer ends.\n\nAre you ready to focus?" +
-                    if (strict) "\n\nStrict Mode: you cannot stop this session. Settings and Play Store are blocked too. Only phone calls stay open." else ""
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onConfirm,
-                colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
-                    contentColor = MaterialTheme.colorScheme.primary
-                )
-            ) {
-                Text("START", fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss
-            ) {
-                Text("CANCEL")
-            }
-        },
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp)
-    )
-}
-
-@Composable
-private fun StatusCard(
-    uiState: HomeUiState,
-    onManualRefresh: () -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
+    Surface(
+        modifier = modifier.border(1.dp, SkyBorder, RoundedCornerShape(16.dp)),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "App Blocking Status",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = uiState.blockingStatusLabel,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (uiState.isBlocking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                )
-            }
-            
-            // Check icon in green circle
-            if (uiState.isBlocking) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_check_circle),
-                        contentDescription = "Active",
-                        tint = Color.White,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TimerCard(
-    uiState: HomeUiState,
-    selectedDuration: Int,
-    onDurationSelected: (Int) -> Unit,
-    onStartTimer: () -> Unit,
-    onStopTimer: () -> Unit,
-    onExtendTimer: () -> Unit,
-    onShowConfirmDialog: () -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+        color = SkyBackground
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(24.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "Focus Timer",
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.align(Alignment.Start)
+                text = label,
+                fontSize = 11.sp,
+                color = SkyTextSecondary,
+                fontWeight = FontWeight.Medium
             )
-            
-            Spacer(modifier = Modifier.height(24.dp))
-            
-            // Timer Display
-            Text(
-                text = uiState.timerDisplay,
-                fontSize = 64.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-                letterSpacing = 2.sp
-            )
-            
-            Spacer(modifier = Modifier.height(24.dp))
-            
-            if (!uiState.isTimerActive) {
-                // Duration Selection
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                IconButton(onClick = onDecrement, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Remove, contentDescription = "Decrease $label", tint = SkyPrimaryDeep, modifier = Modifier.size(18.dp))
+                }
                 Text(
-                    text = "Select Duration",
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                    modifier = Modifier.align(Alignment.Start)
+                    text = "$value$unit",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SkyTextPrimary
                 )
-                
-                Spacer(modifier = Modifier.height(12.dp))
-                
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    DurationOptions.forEach { duration ->
-                        DurationButton(
-                            duration = duration,
-                            isSelected = duration == selectedDuration,
-                            onClick = { onDurationSelected(duration) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-                
-                Spacer(modifier = Modifier.height(20.dp))
-                
-                // Start Timer Button
-                Button(
-                    onClick = onShowConfirmDialog,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .bounceClick(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary
-                    )
-                ) {
-                    Text(
-                        text = "START TIMER",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
-            } else {
-                // Timer Active - Show Stop button
-                Button(
-                    onClick = onStopTimer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .bounceClick(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFD32F2F)
-                    )
-                ) {
-                    Text(
-                        text = "STOP TIMER",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
+                IconButton(onClick = onIncrement, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Increase $label", tint = SkyPrimaryDeep, modifier = Modifier.size(18.dp))
                 }
             }
         }
     }
 }
-
-@Composable
-private fun DurationButton(
-    duration: Int,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val backgroundColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
-    val textColor = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface
-    
-    val label = when (duration) {
-        30 -> "30MIN"
-        60 -> "1HR"
-        90 -> "1.5HR"
-        120 -> "2HR"
-        else -> "${duration}MIN"
-    }
-    
-    Box(
-        modifier = modifier
-            .height(48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(backgroundColor)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            fontSize = 14.sp,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-            color = textColor
-        )
-    }
-}
-
-@Composable
-private fun ManageAppsAction(onManageApps: () -> Unit) {
-    Button(
-        onClick = onManageApps,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(56.dp)
-            .bounceClick(),
-        shape = RoundedCornerShape(16.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = MaterialTheme.colorScheme.primary
-        )
-    ) {
-        Icon(
-            painter = painterResource(id = R.drawable.ic_lock),
-            contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(modifier = Modifier.width(10.dp))
-        Text(
-            text = "MANAGE APPS",
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color.White
-        )
-    }
-}
-

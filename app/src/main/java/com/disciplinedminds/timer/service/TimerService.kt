@@ -8,84 +8,124 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
-import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import com.disciplinedminds.MainActivity
 import com.disciplinedminds.R
+import com.disciplinedminds.alarm.AlarmScheduler
+import com.disciplinedminds.focus.BreakScheduleCalculator
+import com.disciplinedminds.focus.NotificationController
 import com.disciplinedminds.pref.PreferenceDataHelper
+import java.util.Locale
 import java.util.Timer
 import java.util.TimerTask
 import kotlin.math.max
 
+/**
+ * Foreground service driving focus countdown sessions, Strict Mode enforcement,
+ * automatic 3h-10h break windows, break-end exact alarms, DND restoration, and session stats.
+ *
+ * Note: "+15 min" extension is intentionally removed. Strict Mode sessions have NO cancel/pause bypass.
+ */
 class TimerService : Service() {
 
     private lateinit var notificationManager: NotificationManager
-    private var builder: NotificationCompat.Builder? = null
     private val handler = Handler(Looper.getMainLooper())
     private var timer: Timer? = null
     private lateinit var preferenceDataHelper: PreferenceDataHelper
+    private var lastWasInBreak = false
 
     private val channelId = "timer-service-channel"
-    private val channelName = "Timer Service"
+    private val channelName = "Focus Session"
     private val notificationId = 10125
 
     override fun onCreate() {
         super.onCreate()
         preferenceDataHelper = PreferenceDataHelper.getInstance(applicationContext)
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            createNotificationChannel()
-        }
+        createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             null -> {
-                // System restarted the service: resume a running session
                 if (preferenceDataHelper.getRemainingTimerTime() > 0) {
+                    lastWasInBreak = preferenceDataHelper.isInBreak()
                     startForegroundNotification()
+                    if (preferenceDataHelper.isStrictLocked() && !lastWasInBreak) {
+                        NotificationController.enterStrictFocus(this)
+                    }
                     startTimerCountdown()
                 } else {
-                    stopTimer()
+                    if (preferenceDataHelper.isTimerActive()) {
+                        timerExpired()
+                    } else {
+                        stopSelf()
+                    }
                 }
             }
             ACTION_START_TIMER -> {
-                val duration = intent.getIntExtra(EXTRA_TIMER_DURATION, 30)
-                startTimer(duration)
+                val duration = intent.getIntExtra(EXTRA_TIMER_DURATION, 60)
+                    .coerceIn(
+                        BreakScheduleCalculator.MIN_SESSION_MINUTES,
+                        BreakScheduleCalculator.MAX_SESSION_MINUTES
+                    )
+                val useStrict = intent.getBooleanExtra(
+                    EXTRA_STRICT_MODE,
+                    preferenceDataHelper.isStrictModeEnabled()
+                )
+                startTimer(duration, useStrict)
             }
             ACTION_STOP_TIMER -> stopTimer()
-            ACTION_EXTEND_TIMER -> {
-                val extendMinutes = intent.getIntExtra(EXTRA_EXTEND_MINUTES, 15)
-                extendTimer(extendMinutes)
-            }
+            ACTION_COMPLETE_SESSION -> timerExpired()
         }
         return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun startTimer(durationMinutes: Int) {
-        // A new session must not replace a locked one
+    private fun startTimer(durationMinutes: Int, useStrict: Boolean) {
+        // Strict Mode cannot be replaced or bypassed while active
         if (preferenceDataHelper.isStrictLocked()) {
             startForegroundNotification()
             startTimerCountdown()
             return
         }
+
         val startTime = System.currentTimeMillis()
+        val endTime = startTime + durationMinutes * 60_000L
         preferenceDataHelper.setTimerDuration(durationMinutes)
         preferenceDataHelper.setTimerStartTime(startTime)
         preferenceDataHelper.setTimerActive(true)
         preferenceDataHelper.setTimerBlockingEnabled(true)
-        preferenceDataHelper.setStrictSession(preferenceDataHelper.isStrictModeEnabled())
-        // Scheduled sessions need the blocker too
+        preferenceDataHelper.setStrictModeEnabled(useStrict)
+        preferenceDataHelper.setStrictSession(useStrict)
+
+        val breakWindows = BreakScheduleCalculator.buildWindows(
+            sessionStartMillis = startTime,
+            totalMinutes = durationMinutes,
+            isStrictMode = useStrict
+        )
+        preferenceDataHelper.setBreakWindows(breakWindows)
+        lastWasInBreak = false
+
+        // Schedule break transitions, break-end alarms, and session-end backup alarm
+        AlarmScheduler.scheduleBreakAndSessionAlarms(
+            context = this,
+            windows = breakWindows,
+            sessionEndMillis = endTime,
+            settings = preferenceDataHelper.getBreakAlarmSettings()
+        )
+
+        if (useStrict) {
+            NotificationController.enterStrictFocus(this)
+        }
+
         try {
             startForegroundService(Intent(this, com.disciplinedminds.applist.service.AppBlockService::class.java))
-        } catch (e: Exception) {
-            android.util.Log.e("TimerService", "Unable to start AppBlockService", e)
+        } catch (_: Exception) {
         }
 
         broadcastUpdate("timer_started")
@@ -94,29 +134,20 @@ class TimerService : Service() {
     }
 
     private fun stopTimer() {
+        // Strict Mode sessions have NO cancel/pause bypass until timer ends
         if (preferenceDataHelper.isStrictLocked()) return
-        android.util.Log.d("TimerService", "stopTimer called - disabling blocking")
         timer?.cancel()
         timer = null
+        AlarmScheduler.cancelBreakAndSessionAlarms(this)
+        NotificationController.restorePreviousFilter(this)
         preferenceDataHelper.setTimerActive(false)
         preferenceDataHelper.setTimerBlockingEnabled(false)
         preferenceDataHelper.setStrictSession(false)
-        android.util.Log.d(
-            "TimerService",
-            "Timer state updated: isActive=${preferenceDataHelper.isTimerActive()}, isBlocking=${preferenceDataHelper.isTimerBlockingEnabled()}"
-        )
+        preferenceDataHelper.clearBreakWindows()
+        lastWasInBreak = false
         broadcastUpdate("timer_stopped")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
-    }
-
-    private fun extendTimer(extendMinutes: Int) {
-        if (preferenceDataHelper.isTimerActive()) {
-            val currentDuration = preferenceDataHelper.getTimerDuration()
-            preferenceDataHelper.setTimerDuration(currentDuration + extendMinutes)
-            broadcastUpdate("timer_extended")
-            updateNotification()
-        }
     }
 
     private fun startTimerCountdown() {
@@ -124,31 +155,75 @@ class TimerService : Service() {
         timer = Timer()
         timer?.schedule(object : TimerTask() {
             override fun run() {
-                val remainingTime = preferenceDataHelper.getRemainingTimerTime()
+                val now = System.currentTimeMillis()
+                val remainingTime = preferenceDataHelper.getRemainingTimerTime(now)
                 if (remainingTime <= 0) {
                     handler.post { timerExpired() }
                     cancel()
-                } else {
-                    handler.post {
-                        updateNotification()
-                        broadcastUpdate("remaining_time", remainingTime)
+                    return
+                }
+
+                // Track automatic break transitions for 3h-10h Strict sessions
+                val inBreak = preferenceDataHelper.isInBreak(now)
+                if (inBreak != lastWasInBreak) {
+                    lastWasInBreak = inBreak
+                    if (inBreak) {
+                        NotificationController.pauseForBreak(this@TimerService)
+                    } else {
+                        val completed = BreakScheduleCalculator.completedBreaksCount(
+                            preferenceDataHelper.getBreakWindows(),
+                            now
+                        )
+                        preferenceDataHelper.setLastCompletedBreakCount(completed)
+                        if (preferenceDataHelper.isStrictLocked(now)) {
+                            NotificationController.enterStrictFocus(this@TimerService)
+                        }
                     }
+                    handler.post { broadcastUpdate("break_transition") }
+                }
+
+                handler.post {
+                    updateNotification()
+                    broadcastUpdate("remaining_time", remainingTime)
                 }
             }
         }, 0, 1000)
     }
 
     private fun timerExpired() {
-        android.util.Log.d("TimerService", "Timer expired - disabling blocking")
+        if (!preferenceDataHelper.isTimerActive() && preferenceDataHelper.getRemainingTimerTime() <= 0L) {
+            NotificationController.restorePreviousFilter(this)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
         timer?.cancel()
         timer = null
+
+        val wasStrict = preferenceDataHelper.isStrictLocked(preferenceDataHelper.getTimerStartTime() + 1_000L) ||
+            preferenceDataHelper.isStrictModeEnabled()
+        val startTime = preferenceDataHelper.getTimerStartTime()
+        val duration = preferenceDataHelper.getTimerDuration()
+        val breakWindows = preferenceDataHelper.getBreakWindows()
+        val scheduledBreaks = breakWindows.size
+        val completedBreaks = if (scheduledBreaks > 0) scheduledBreaks else 0
+
+        preferenceDataHelper.recordCompletedSession(
+            startTimeMillis = startTime,
+            durationMinutes = duration,
+            wasStrict = wasStrict,
+            scheduledBreaks = scheduledBreaks,
+            completedBreaks = completedBreaks
+        )
+
+        AlarmScheduler.cancelBreakAndSessionAlarms(this)
+        NotificationController.restorePreviousFilter(this)
         preferenceDataHelper.setTimerActive(false)
         preferenceDataHelper.setTimerBlockingEnabled(false)
         preferenceDataHelper.setStrictSession(false)
-        android.util.Log.d(
-            "TimerService",
-            "Timer state updated: isActive=${preferenceDataHelper.isTimerActive()}, isBlocking=${preferenceDataHelper.isTimerBlockingEnabled()}"
-        )
+        preferenceDataHelper.clearBreakWindows()
+        lastWasInBreak = false
+
         notificationManager.notify(notificationId + 1, createCompletionNotification())
         broadcastUpdate("timer_completed")
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -161,80 +236,97 @@ class TimerService : Service() {
                 "timer_started" -> putExtra("timer_started", true)
                 "timer_stopped" -> putExtra("timer_stopped", true)
                 "timer_completed" -> putExtra("timer_completed", true)
-                "timer_extended" -> putExtra("timer_extended", true)
+                "break_transition" -> putExtra("break_transition", true)
                 "remaining_time" -> putExtra("remaining_time", remaining ?: 0L)
             }
+            setPackage(packageName)
         }
-        // Send as system broadcast (LocalBroadcastManager is deprecated)
-        intent.setPackage(packageName)
         sendBroadcast(intent)
     }
 
     private fun startForegroundNotification() {
-        val notification = createTimerNotification()
-        startForeground(notificationId, notification)
+        startForeground(notificationId, createTimerNotification())
     }
 
     private fun updateNotification() {
-        val notification = createTimerNotification()
-        notificationManager.notify(notificationId, notification)
+        notificationManager.notify(notificationId, createTimerNotification())
     }
 
     private fun createTimerNotification(): Notification {
-        val remainingTime = preferenceDataHelper.getRemainingTimerTime()
-        val remainingMinutes = max(0, (remainingTime / 60000).toInt())
-        val remainingSeconds = max(0, ((remainingTime % 60000) / 1000).toInt())
-        val timeText = String.format(java.util.Locale.US, "%02d:%02d", remainingMinutes, remainingSeconds)
-
-        val notificationIntent = Intent(applicationContext, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        val now = System.currentTimeMillis()
+        val activeBreak = preferenceDataHelper.getActiveBreak(now)
+        val remainingTime = if (activeBreak != null) {
+            (activeBreak.endMillis - now).coerceAtLeast(0L)
+        } else {
+            preferenceDataHelper.getRemainingTimerTime(now)
         }
-        val contentPendingIntent = PendingIntent.getActivity(this, 0, notificationIntent, PendingIntent.FLAG_IMMUTABLE)
-
-        val stopIntent = Intent(this, TimerService::class.java).apply { action = ACTION_STOP_TIMER }
-        val stopPendingIntent = PendingIntent.getService(this, 0, stopIntent, PendingIntent.FLAG_IMMUTABLE)
-
-        val extendIntent = Intent(this, TimerService::class.java).apply {
-            action = ACTION_EXTEND_TIMER
-            putExtra(EXTRA_EXTEND_MINUTES, 15)
+        val totalSeconds = max(0L, remainingTime / 1000L)
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        val timeText = if (hours > 0) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%02d:%02d", minutes, seconds)
         }
-        val extendPendingIntent = PendingIntent.getService(this, 1, extendIntent, PendingIntent.FLAG_IMMUTABLE)
 
-        builder = NotificationCompat.Builder(this, channelId)
-        if (!preferenceDataHelper.isStrictLocked()) {
-            builder!!.addAction(R.drawable.ic_close, getString(R.string.stop), stopPendingIntent)
+        val contentIntent = Intent(applicationContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
-        return builder!!
-            .setContentTitle(getString(R.string.focus_timer_running))
-            .setContentText(getString(R.string.time_remaining_format, timeText))
-            .setSmallIcon(R.drawable.app_logo2)
-            .setContentIntent(contentPendingIntent)
+        val contentPi = PendingIntent.getActivity(
+            this,
+            0,
+            contentIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(this, channelId)
+            .setContentTitle(
+                if (activeBreak != null) getString(R.string.focus_break_active)
+                else getString(R.string.focus_timer_running)
+            )
+            .setContentText(
+                if (activeBreak != null) getString(R.string.focus_break_message, timeText)
+                else getString(R.string.time_remaining_format, timeText)
+            )
+            .setSmallIcon(R.drawable.ic_timer)
+            .setContentIntent(contentPi)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .addAction(android.R.drawable.ic_input_add, getString(R.string.extend_fifteen), extendPendingIntent)
-            .build()
+
+        // Only allow Stop action for non-strict sessions; NO +15 min action anywhere
+        if (!preferenceDataHelper.isStrictLocked(now)) {
+            val stopIntent = Intent(this, TimerService::class.java).apply { action = ACTION_STOP_TIMER }
+            val stopPi = PendingIntent.getService(this, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE)
+            builder.addAction(R.drawable.ic_close, getString(R.string.stop), stopPi)
+        }
+        return builder.build()
     }
 
     private fun createCompletionNotification(): Notification {
-        val notificationIntent = Intent(applicationContext, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        val contentIntent = Intent(applicationContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
-        val contentPendingIntent = PendingIntent.getActivity(this, 0, notificationIntent, PendingIntent.FLAG_IMMUTABLE)
-
+        val contentPi = PendingIntent.getActivity(
+            this,
+            0,
+            contentIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         return NotificationCompat.Builder(this, channelId)
             .setContentTitle(getString(R.string.focus_session_complete_title))
             .setContentText(getString(R.string.focus_session_complete_message))
-            .setSmallIcon(R.drawable.app_logo2)
-            .setContentIntent(contentPendingIntent)
+            .setSmallIcon(R.drawable.ic_check_circle)
+            .setContentIntent(contentPi)
             .setAutoCancel(true)
             .build()
     }
 
-    @RequiresApi(Build.VERSION_CODES.O)
     private fun createNotificationChannel() {
-        val channel = NotificationChannel(channelId, channelName, NotificationManager.IMPORTANCE_LOW)
-        channel.lightColor = Color.BLUE
-        channel.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        val channel = NotificationChannel(channelId, channelName, NotificationManager.IMPORTANCE_LOW).apply {
+            lightColor = Color.parseColor("#0EA5E9")
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
         notificationManager.createNotificationChannel(channel)
     }
 
@@ -242,8 +334,8 @@ class TimerService : Service() {
         const val ACTION_TIMER_UPDATE = "com.disciplined.minds.TIMER_UPDATE"
         const val ACTION_START_TIMER = "com.disciplined.minds.timer.START_TIMER"
         const val ACTION_STOP_TIMER = "com.disciplined.minds.timer.STOP_TIMER"
-        const val ACTION_EXTEND_TIMER = "com.disciplined.minds.timer.EXTEND_TIMER"
+        const val ACTION_COMPLETE_SESSION = "com.disciplined.minds.timer.COMPLETE_SESSION"
         const val EXTRA_TIMER_DURATION = "timer_duration"
-        const val EXTRA_EXTEND_MINUTES = "extend_minutes"
+        const val EXTRA_STRICT_MODE = "extra_strict_mode"
     }
 }

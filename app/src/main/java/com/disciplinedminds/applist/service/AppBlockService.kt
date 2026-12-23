@@ -12,67 +12,67 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
-import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
-import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import com.disciplinedminds.MainActivity
 import com.disciplinedminds.R
+import com.disciplinedminds.distraction.DistractionPopupActivity
+import com.disciplinedminds.focus.AppClassifier
 import com.disciplinedminds.pref.PreferenceDataHelper
 import com.disciplinedminds.timer.service.TimerService
-import com.disciplinedminds.utils.StringUtils
 import com.disciplinedminds.utils.MotivationalQuotes
+import com.disciplinedminds.utils.StringUtils
 import java.util.Timer
 import java.util.TimerTask
 
+/**
+ * Monitors the active foreground app to enforce blocking during focus sessions
+ * (while keeping Phone Calls & Device Settings silently accessible and pausing during breaks),
+ * counts blocked attempts for Stats, and triggers the distraction budget popup for YouTube/video apps.
+ */
 class AppBlockService : Service() {
 
     private lateinit var notificationManager: NotificationManager
     private var builder: NotificationCompat.Builder? = null
     private val handler = Handler(Looper.getMainLooper())
     private var previousPackage = ""
+    private var lastPopupPackage = ""
+    private var lastPopupTimeMillis = 0L
     private var isServiceRunning = false
-    private var appList: HashMap<String, Boolean>? = null
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
     private var checkActivityTimer: Timer? = null
 
-    private val channelId = "genius-me-study-mode"
-    private val channelName = "Study Mode"
+    private val channelId = "bhavyam-focus-shield"
+    private val channelName = "Focus Shield"
     private val notificationServiceId = 10124
 
     private val timerUpdateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when {
-                intent?.getBooleanExtra("timer_started", false) == true -> {
-                    Log.d(TAG, "Timer started - enabling blocking")
+                intent?.getBooleanExtra("timer_started", false) == true ||
+                    intent?.getBooleanExtra("break_transition", false) == true -> {
                     updateNotification()
                     forceRefreshBlockingState()
                 }
-                intent?.getBooleanExtra("timer_stopped", false) == true -> {
-                    Log.d(TAG, "Timer stopped - disabling blocking and removing overlay")
-                    // Immediately remove overlay when timer is stopped
+                intent?.getBooleanExtra("timer_stopped", false) == true ||
+                    intent?.getBooleanExtra("timer_completed", false) == true -> {
                     handler.post { removeOverlayIfPresent() }
                     updateNotification()
-                    forceRefreshBlockingState()
-                }
-                intent?.getBooleanExtra("timer_completed", false) == true -> {
-                    Log.d(TAG, "Timer completed - disabling blocking and removing overlay")
-                    // Immediately remove overlay when timer completes
-                    handler.post { removeOverlayIfPresent() }
-                    updateNotification()
-                    forceRefreshBlockingState()
+                    if (!PreferenceDataHelper.getInstance(applicationContext).isStudyMode()) {
+                        stopMyService()
+                    }
                 }
                 intent?.hasExtra("remaining_time") == true -> updateNotification()
             }
@@ -118,14 +118,16 @@ class AppBlockService : Service() {
     private fun startServiceWithNotification() {
         isServiceRunning = true
         val preferenceHelper = PreferenceDataHelper.getInstance(applicationContext)
-        val notificationIntent = Intent(applicationContext, MainActivity::class.java).apply {
-            action = "App Block"
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-        }
-        val contentPendingIntent = PendingIntent.getActivity(this, 0, notificationIntent, PendingIntent.FLAG_IMMUTABLE)
+        val contentPi = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(applicationContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
         createNotificationChannel()
-
         builder = NotificationCompat.Builder(this, channelId)
         if (!preferenceHelper.isStrictLocked()) {
             builder!!.addAction(R.drawable.ic_close, getString(R.string.stop), createStopPendingIntent())
@@ -133,8 +135,8 @@ class AppBlockService : Service() {
         val notification = builder!!
             .setContentTitle(getString(R.string.app_block_service_active))
             .setContentText(getString(R.string.monitoring_apps))
-            .setSmallIcon(R.drawable.app_logo2)
-            .setContentIntent(contentPendingIntent)
+            .setSmallIcon(R.drawable.ic_lock)
+            .setContentIntent(contentPi)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
@@ -149,84 +151,66 @@ class AppBlockService : Service() {
     }
 
     private fun updateNotification() {
-        val preferenceHelper = PreferenceDataHelper.getInstance(applicationContext)
-        val isTimerActive = preferenceHelper.isTimerBlockingEnabled() && preferenceHelper.isTimerActive() && preferenceHelper.getRemainingTimerTime() > 0
+        val helper = PreferenceDataHelper.getInstance(applicationContext)
+        val inBreak = helper.isInBreak()
+        val isTimerActive = helper.isTimerBlockingEnabled() && helper.isTimerActive() && helper.getRemainingTimerTime() > 0
 
-        val notificationTitle = if (isTimerActive) {
-            getString(R.string.focus_timer_active)
-        } else {
-            getString(R.string.non_essential_app_locked)
+        val title = when {
+            inBreak -> getString(R.string.focus_break_active)
+            isTimerActive -> getString(R.string.focus_timer_active)
+            else -> getString(R.string.non_essential_app_locked)
+        }
+        val text = when {
+            inBreak -> "Break active — apps temporarily unlocked"
+            isTimerActive -> getString(R.string.stay_focused)
+            else -> getString(R.string.monitoring_apps)
         }
 
-        val notificationText = if (isTimerActive) {
-            val remainingTime = preferenceHelper.getRemainingTimerTime()
-            val minutes = (remainingTime / 60000).toInt()
-            val seconds = ((remainingTime % 60000) / 1000).toInt()
-            getString(R.string.time_remaining_format, String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds))
-        } else {
-            getString(R.string.stay_focused)
-        }
+        val contentPi = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(applicationContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
-        val notificationIntent = Intent(applicationContext, MainActivity::class.java).apply {
-            action = "App Block"
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        builder?.clearActions()
+        if (!helper.isStrictLocked()) {
+            builder?.addAction(R.drawable.ic_close, getString(R.string.stop), createStopPendingIntent())
         }
-        val contentPendingIntent = PendingIntent.getActivity(this, 0, notificationIntent, PendingIntent.FLAG_IMMUTABLE)
-
-        builder!!.clearActions()
-        if (!preferenceHelper.isStrictLocked()) {
-            builder!!.addAction(R.drawable.ic_close, getString(R.string.stop), createStopPendingIntent())
-        }
-
         val notification = builder!!
-            .setContentTitle(notificationTitle)
-            .setContentText(notificationText)
-            .setSmallIcon(R.drawable.app_logo2)
-            .setContentIntent(contentPendingIntent)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setSmallIcon(R.drawable.ic_lock)
+            .setContentIntent(contentPi)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .build().apply { flags = flags or Notification.FLAG_NO_CLEAR }
-
+            .build()
         notificationManager.notify(notificationServiceId, notification)
     }
 
     private fun forceRefreshBlockingState() {
         try {
+            val helper = PreferenceDataHelper.getInstance(applicationContext)
             val currentPackage = StringUtils.getRecentApps(applicationContext)
-            if (currentPackage.isNotEmpty()) {
-                val helper = PreferenceDataHelper.getInstance(applicationContext)
-                val isTimerBlockingActive = helper.isTimerBlockingEnabled() && helper.isTimerActive() && helper.getRemainingTimerTime() > 0
-                val shouldBlockApps = helper.isStudyMode() || isTimerBlockingActive
-                val isAppBlocked = helper.isBlocked(currentPackage)
-
-                Log.d(
-                    TAG,
-                    "forceRefreshBlockingState: currentPackage=$currentPackage, isTimerBlocking=$isTimerBlockingActive, shouldBlock=$shouldBlockApps, overlayVisible=${overlayView != null}"
-                )
-
-                // If blocking conditions are no longer met, immediately remove the overlay
-                if (!shouldBlockApps) {
-                    Log.d(TAG, "Blocking conditions not met - removing overlay")
-                    handler.post { removeOverlayIfPresent() }
-                    return
-                }
-
-                // Only show overlay if blocking is active and app is blocked
-                if (isAppBlocked) {
-                    Log.d(TAG, "App is blocked and blocking is active - ensuring overlay")
-                    handler.post { ensureOverlayVisible() }
-                } else {
-                    // Current app is not blocked, remove overlay if present
-                    Log.d(TAG, "Current app not in block list - removing overlay if present")
-                    handler.post { removeOverlayIfPresent() }
-                }
+            val isTimerBlockingActive = helper.isTimerBlockingEnabled() &&
+                helper.isTimerActive() && helper.getRemainingTimerTime() > 0
+            val shouldBlock = (helper.isStudyMode() || isTimerBlockingActive) && !helper.isInBreak()
+            if (!shouldBlock) {
+                handler.post { removeOverlayIfPresent() }
+                return
+            }
+            if (currentPackage.isNotEmpty() && helper.isBlocked(currentPackage)) {
+                handler.post { ensureOverlayVisible() }
+            } else {
+                handler.post { removeOverlayIfPresent() }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error in forceRefreshBlockingState", e)
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.LOLLIPOP_MR1)
     private fun checkActivityState() {
         checkActivityTimer?.cancel()
         checkActivityTimer = Timer().apply {
@@ -238,46 +222,55 @@ class AppBlockService : Service() {
                     }
                     try {
                         val packageName = StringUtils.getRecentApps(applicationContext)
-                        val preferenceHelper = PreferenceDataHelper.getInstance(applicationContext)
-                        val isTimerBlockingActive =
-                            preferenceHelper.isTimerBlockingEnabled() && preferenceHelper.isTimerActive() && preferenceHelper.getRemainingTimerTime() > 0
-                        val shouldBlockApps =
-                            preferenceHelper.isStudyMode() || isTimerBlockingActive
+                        val helper = PreferenceDataHelper.getInstance(applicationContext)
+                        val inBreak = helper.isInBreak()
+                        val isTimerBlockingActive = helper.isTimerBlockingEnabled() &&
+                            helper.isTimerActive() && helper.getRemainingTimerTime() > 0
+                        val shouldBlockApps = (helper.isStudyMode() || isTimerBlockingActive) && !inBreak
 
-                        if (packageName.isNotEmpty() && preferenceHelper.isBlocked(packageName) && shouldBlockApps && previousPackage != packageName) {
-                            if (validateBlockingConditions(preferenceHelper, packageName)) {
+                        if (packageName.isNotEmpty() && packageName != previousPackage) {
+                            if (shouldBlockApps && helper.isBlocked(packageName)) {
+                                helper.incrementBlockedAttempts()
                                 handler.post { ensureOverlayVisible() }
+                            } else if (
+                                !helper.isSilentlyProtected(packageName) &&
+                                AppClassifier.isDistractionPopupTarget(packageName) &&
+                                !helper.hasActiveBudget(packageName)
+                            ) {
+                                maybeLaunchDistractionPopup(packageName)
                             }
-                        }
-
-                        if (packageName.isNotEmpty()) {
                             previousPackage = packageName
                         }
 
-                        val audio = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
-                        val onCall = audio.mode == android.media.AudioManager.MODE_RINGTONE ||
-                            audio.mode == android.media.AudioManager.MODE_IN_CALL ||
-                            (packageName.isNotEmpty() && preferenceHelper.isPhonePackage(packageName))
-                        if (overlayView != null && (!shouldBlockApps || onCall)) {
+                        val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                        val onCall = audio.mode == AudioManager.MODE_RINGTONE ||
+                            audio.mode == AudioManager.MODE_IN_CALL ||
+                            (packageName.isNotEmpty() && helper.isPhonePackage(packageName))
+                        val onSettings = packageName.isNotEmpty() && helper.isSettingsPackage(packageName)
+
+                        if (overlayView != null && (!shouldBlockApps || onCall || onSettings)) {
                             handler.post { removeOverlayIfPresent() }
                         }
                     } catch (e: Exception) {
                         Log.e(TAG, "Error in checkActivityState", e)
                     }
                 }
-            }, 0, 150)
+            }, 0, 200)
         }
     }
 
-    private fun validateBlockingConditions(helper: PreferenceDataHelper, packageName: String): Boolean {
-        return try {
-            val isTimerBlockingActive = helper.isTimerBlockingEnabled() && helper.isTimerActive() && helper.getRemainingTimerTime() > 0
-            val shouldBlockApps = helper.isStudyMode() || isTimerBlockingActive
-            val isAppBlocked = helper.isBlocked(packageName)
-            shouldBlockApps && isAppBlocked
-        } catch (e: Exception) {
-            Log.e(TAG, "Error validating blocking conditions", e)
-            false
+    private fun maybeLaunchDistractionPopup(pkg: String) {
+        val now = System.currentTimeMillis()
+        if (pkg == lastPopupPackage && now - lastPopupTimeMillis < 4_000L) return
+        lastPopupPackage = pkg
+        lastPopupTimeMillis = now
+        try {
+            val intent = Intent(applicationContext, DistractionPopupActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(DistractionPopupActivity.EXTRA_PACKAGE_NAME, pkg)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
         }
     }
 
@@ -286,29 +279,22 @@ class AppBlockService : Service() {
             removeOverlayIfPresent()
             return
         }
-
         val helper = PreferenceDataHelper.getInstance(applicationContext)
         val currentPackage = StringUtils.getRecentApps(applicationContext)
-        val isTimerBlockingActive =
-            helper.isTimerBlockingEnabled() && helper.isTimerActive() && helper.getRemainingTimerTime() > 0
-        val shouldBlockApps = helper.isStudyMode() || isTimerBlockingActive
-        val isPackageBlocked =
-            currentPackage.isNotEmpty() && helper.isBlocked(currentPackage)
-        if (!shouldBlockApps || !isPackageBlocked) {
+        val isTimerBlockingActive = helper.isTimerBlockingEnabled() &&
+            helper.isTimerActive() && helper.getRemainingTimerTime() > 0
+        val shouldBlock = (helper.isStudyMode() || isTimerBlockingActive) && !helper.isInBreak()
+        if (!shouldBlock || currentPackage.isEmpty() || !helper.isBlocked(currentPackage)) {
             removeOverlayIfPresent()
             return
         }
 
         if (overlayView != null) {
-            // Update the quote even if overlay already exists
             overlayView?.findViewById<TextView>(R.id.tvMotivationalQuote)?.text = MotivationalQuotes.getRandomQuote()
             return
         }
 
-        if (windowManager == null) {
-            windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        }
-
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -318,30 +304,16 @@ class AppBlockService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         )
-
-        // Make the overlay draw behind status bar and navigation bar for true fullscreen
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
 
-        val wrapper: ViewGroup = object : FrameLayout(this) {
-            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                if (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_HOME) {
-                    return true
-                }
-                return super.dispatchKeyEvent(event)
-            }
-        }
-
-        overlayView =
-            LayoutInflater.from(applicationContext).inflate(R.layout.activity_block, wrapper)
-
+        val wrapper = FrameLayout(this)
+        overlayView = LayoutInflater.from(applicationContext).inflate(R.layout.activity_block, wrapper)
         overlayView?.findViewById<TextView>(R.id.tvClose)?.setOnClickListener {
             navigateHome()
             removeOverlayIfPresent()
         }
-
-        // Set a random motivational quote each time the overlay is shown
         overlayView?.findViewById<TextView>(R.id.tvMotivationalQuote)?.text = MotivationalQuotes.getRandomQuote()
 
         try {
@@ -351,37 +323,30 @@ class AppBlockService : Service() {
             overlayView = null
             return
         }
-
         navigateHome()
     }
 
     private fun navigateHome() {
         try {
-            val startMain = Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_HOME)
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-            startActivity(startMain)
-        } catch (e: Exception) {
-            Log.e(TAG, "Unable to navigate home", e)
+            startActivity(
+                Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_HOME)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+            )
+        } catch (_: Exception) {
         }
     }
 
     private fun removeOverlayIfPresent() {
-        if (overlayView != null) {
-            Log.d(TAG, "Removing overlay view")
-        }
         overlayView?.let { view ->
             try {
                 windowManager?.removeView(view)
-                Log.d(TAG, "Overlay view removed successfully")
-            } catch (e: Exception) {
-                Log.e(TAG, "Error removing overlay", e)
+            } catch (_: Exception) {
             }
         }
         overlayView = null
         windowManager = null
-        previousPackage = ""
     }
 
     fun stopMyService() {
@@ -395,7 +360,7 @@ class AppBlockService : Service() {
 
     private fun createNotificationChannel() {
         val channel = NotificationChannel(channelId, channelName, NotificationManager.IMPORTANCE_LOW).apply {
-            lightColor = Color.BLUE
+            lightColor = Color.parseColor("#0EA5E9")
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
         notificationManager.createNotificationChannel(channel)

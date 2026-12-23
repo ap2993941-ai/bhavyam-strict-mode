@@ -1,27 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Core palette -->
-    <color name="brand_primary">#DC2626</color>
-    <color name="brand_secondary">#698731</color>
-    <color name="brand_tertiary">#FED743</color>
-    <color name="brand_error">#C72128</color>
+    <color name="brand_primary">#0EA5E9</color>
+    <color name="brand_primary_deep">#0284C7</color>
+    <color name="brand_secondary">#38BDF8</color>
+    <color name="brand_tertiary">#15803D</color>
+    <color name="brand_error">#DC2626</color>
 
-    <!-- Neutral & surfaces -->
-    <color name="neutral_bg">#FAFAFA</color>
+    <color name="neutral_bg">#EDF7FF</color>
     <color name="neutral_surface">#FFFFFF</color>
-    <color name="neutral_surface_variant">#F2F4F7</color>
-    <color name="neutral_outline">#D5DAE0</color>
-    <color name="neutral_text_primary">#1F2933</color>
-    <color name="neutral_text_muted">#6B7280</color>
+    <color name="neutral_surface_variant">#E0F2FE</color>
+    <color name="neutral_outline">#D6ECFA</color>
+    <color name="neutral_text_primary">#0F172A</color>
+    <color name="neutral_text_muted">#64748B</color>
 
-    <!-- Dark counterparts -->
-    <color name="brand_primary_dark">#EF4444</color>
-    <color name="surface_dark">#1F2933</color>
-    <color name="surface_variant_dark">#243447</color>
-    <color name="text_dark">#E5E7EB</color>
-    <color name="error_dark">#FF6B6B</color>
-
-    <!-- Legacy references -->
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
 </resources>

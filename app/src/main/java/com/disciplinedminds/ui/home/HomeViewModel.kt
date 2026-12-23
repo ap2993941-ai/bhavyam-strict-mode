@@ -1,8 +1,6 @@
 package com.disciplinedminds.ui.home
 
-import android.app.ActivityManager
 import android.app.Application
-import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -10,6 +8,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.disciplinedminds.applist.service.AppBlockService
+import com.disciplinedminds.focus.BreakScheduleCalculator
+import com.disciplinedminds.focus.BreakWindow
 import com.disciplinedminds.pref.PreferenceDataHelper
 import com.disciplinedminds.timer.service.TimerService
 import kotlinx.coroutines.Job
@@ -17,12 +17,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val preferenceDataHelper = PreferenceDataHelper.getInstance(application)
-    private val _selectedDuration = MutableStateFlow(30)
-    val selectedDuration: StateFlow<Int> = _selectedDuration
+
+    private val _selectedHours = MutableStateFlow(1)
+    val selectedHours: StateFlow<Int> = _selectedHours
+
+    private val _selectedMinutes = MutableStateFlow(0)
+    val selectedMinutes: StateFlow<Int> = _selectedMinutes
 
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState
@@ -30,121 +35,143 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private var tickerJob: Job? = null
 
     init {
+        val saved = preferenceDataHelper.getTimerDuration()
+            .coerceIn(BreakScheduleCalculator.MIN_SESSION_MINUTES, BreakScheduleCalculator.MAX_SESSION_MINUTES)
+        _selectedHours.value = saved / 60
+        _selectedMinutes.value = saved % 60
         refreshState()
     }
 
     fun refreshState() {
-        viewModelScope.launch {
-            updateUiState()
-        }
+        updateUiState()
     }
 
-    fun updateSelectedDuration(minutes: Int) {
-        _selectedDuration.value = minutes
-    }
-
-    fun startFocusTimer() {
-        val context = getApplication<Application>()
-        val durationMinutes = selectedDuration.value
-        val intent = Intent(context, TimerService::class.java).apply {
-            action = TimerService.ACTION_START_TIMER
-            putExtra(TimerService.EXTRA_TIMER_DURATION, durationMinutes)
-        }
-        ContextCompat.startForegroundService(context, intent)
-        // Optimistically update UI so status doesn't flash "Inactive" before service broadcasts
-        val optimisticRemaining = durationMinutes * 60 * 1000L
-        _uiState.value = _uiState.value.copy(
-            isTimerActive = true,
-            remainingTimeMillis = optimisticRemaining,
-            totalDurationMinutes = durationMinutes,
-            isBlocking = true,
-            isStrictLocked = preferenceDataHelper.isStrictModeEnabled()
+    fun setCustomDuration(hours: Int, minutes: Int) {
+        val h = hours.coerceIn(0, 10)
+        val m = if (h == 10) 0 else minutes.coerceIn(0, 59)
+        val total = (h * 60 + m).coerceIn(
+            BreakScheduleCalculator.MIN_SESSION_MINUTES,
+            BreakScheduleCalculator.MAX_SESSION_MINUTES
         )
-        startTicker()
-        ensureAppBlockServiceRunning()
-        // Refresh from source of truth shortly after
-        viewModelScope.launch {
-            delay(300)
-            refreshState()
-        }
+        _selectedHours.value = total / 60
+        _selectedMinutes.value = total % 60
+        preferenceDataHelper.setTimerDuration(total)
+        updateUiState()
     }
 
-    fun stopFocusTimer() {
+    fun applyPresetMinutes(totalMinutes: Int) {
+        val clamped = totalMinutes.coerceIn(
+            BreakScheduleCalculator.MIN_SESSION_MINUTES,
+            BreakScheduleCalculator.MAX_SESSION_MINUTES
+        )
+        setCustomDuration(clamped / 60, clamped % 60)
+    }
+
+    fun startFocusTimer(overrideDurationMinutes: Int? = null, overrideStrict: Boolean? = null) {
         if (preferenceDataHelper.isStrictLocked()) {
             refreshState()
             return
         }
         val context = getApplication<Application>()
-        val intent = Intent(context, TimerService::class.java).apply { action = TimerService.ACTION_STOP_TIMER }
-        try {
-            context.startService(intent)
-        } catch (_: IllegalStateException) {
+        val durationMinutes = (overrideDurationMinutes ?: (_selectedHours.value * 60 + _selectedMinutes.value))
+            .coerceIn(BreakScheduleCalculator.MIN_SESSION_MINUTES, BreakScheduleCalculator.MAX_SESSION_MINUTES)
+        val useStrict = overrideStrict ?: preferenceDataHelper.isStrictModeEnabled()
+
+        val intent = Intent(context, TimerService::class.java).apply {
+            action = TimerService.ACTION_START_TIMER
+            putExtra(TimerService.EXTRA_TIMER_DURATION, durationMinutes)
+            putExtra(TimerService.EXTRA_STRICT_MODE, useStrict)
         }
-        refreshState()
+        try {
+            ContextCompat.startForegroundService(context, intent)
+        } catch (_: Exception) {
+        }
+
+        val startMillis = System.currentTimeMillis()
+        val optimisticBreaks = BreakScheduleCalculator.buildWindows(startMillis, durationMinutes, useStrict)
+        _uiState.value = _uiState.value.copy(
+            isTimerActive = true,
+            remainingTimeMillis = durationMinutes * 60_000L,
+            totalDurationMinutes = durationMinutes,
+            isStrictMode = useStrict,
+            isStrictLocked = useStrict,
+            activeBreak = null,
+            nextBreak = optimisticBreaks.firstOrNull(),
+            breakWindows = optimisticBreaks
+        )
+        startTicker()
+        ensureAppBlockServiceRunning()
+        viewModelScope.launch {
+            delay(350)
+            refreshState()
+        }
     }
 
-    fun extendFocusTimer() {
+    fun stopNonStrictTimer() {
+        if (preferenceDataHelper.isStrictLocked()) {
+            refreshState()
+            return
+        }
         val context = getApplication<Application>()
-        val intent = Intent(context, TimerService::class.java).apply {
-            action = TimerService.ACTION_EXTEND_TIMER
-            putExtra(TimerService.EXTRA_EXTEND_MINUTES, 15)
-        }
         try {
-            context.startService(intent)
-        } catch (_: IllegalStateException) {
+            context.startService(
+                Intent(context, TimerService::class.java).apply {
+                    action = TimerService.ACTION_STOP_TIMER
+                }
+            )
+        } catch (_: Exception) {
         }
-        refreshState()
+        viewModelScope.launch {
+            delay(200)
+            refreshState()
+        }
     }
 
     fun setStrictMode(enabled: Boolean) {
+        if (preferenceDataHelper.isStrictLocked()) return
         preferenceDataHelper.setStrictModeEnabled(enabled)
-        refreshState()
-    }
-
-    fun toggleStudyMode(enabled: Boolean) {
-        preferenceDataHelper.setStudyMode(enabled)
-        if (enabled) {
-            ensureAppBlockServiceRunning()
-        }
-        refreshState()
+        updateUiState()
     }
 
     private fun ensureAppBlockServiceRunning() {
         val context = getApplication<Application>()
-        val intent = Intent(context, AppBlockService::class.java)
         try {
-            ContextCompat.startForegroundService(context, intent)
-        } catch (_: IllegalStateException) {
+            ContextCompat.startForegroundService(context, Intent(context, AppBlockService::class.java))
+        } catch (_: Exception) {
         }
     }
 
     private fun updateUiState() {
-        val remainingTime = preferenceDataHelper.getRemainingTimerTime()
-        val isTimerActive = preferenceDataHelper.isTimerActive() && remainingTime > 0
-        val isStudyMode = preferenceDataHelper.isStudyMode()
+        val now = System.currentTimeMillis()
+        val remainingTime = preferenceDataHelper.getRemainingTimerTime(now)
+        val isTimerActive = preferenceDataHelper.isTimerActive() && remainingTime > 0L
+        val isStrictLocked = preferenceDataHelper.isStrictLocked(now)
         val appList = preferenceDataHelper.getAppList()
-        val lockedCount = appList?.values?.count { it } ?: 0
-        val unlockedCount = appList?.size?.minus(lockedCount) ?: 0
-        val isBlocking = isStudyMode || isTimerActive
-        val totalDuration = if (isTimerActive) preferenceDataHelper.getTimerDuration() else 0
+        val blockedCount = appList?.values?.count { it } ?: 0
+        val studyCount = preferenceDataHelper.getStudyApps().size
+        val selectedTotal = (_selectedHours.value * 60 + _selectedMinutes.value)
+            .coerceIn(BreakScheduleCalculator.MIN_SESSION_MINUTES, BreakScheduleCalculator.MAX_SESSION_MINUTES)
+        val activeTotal = if (isTimerActive) preferenceDataHelper.getTimerDuration() else selectedTotal
+        val breakWindows = if (isTimerActive) preferenceDataHelper.getBreakWindows() else emptyList()
+        val activeBreak = if (isTimerActive) BreakScheduleCalculator.activeBreakAt(breakWindows, now) else null
+        val nextBreak = if (isTimerActive) BreakScheduleCalculator.nextBreakAfter(breakWindows, now) else null
 
         _uiState.value = HomeUiState(
             isTimerActive = isTimerActive,
             remainingTimeMillis = remainingTime,
-            totalDurationMinutes = totalDuration,
-            isBlocking = isBlocking,
-            isStudyMode = isStudyMode,
+            totalDurationMinutes = activeTotal,
+            selectedTotalMinutes = selectedTotal,
             isStrictMode = preferenceDataHelper.isStrictModeEnabled(),
-            isStrictLocked = preferenceDataHelper.isStrictLocked(),
-            lockedApps = lockedCount,
-            unlockedApps = unlockedCount
+            isStrictLocked = isStrictLocked,
+            blockedAppsCount = blockedCount,
+            studyAppsCount = studyCount,
+            breakWindows = breakWindows,
+            activeBreak = activeBreak,
+            nextBreak = nextBreak,
+            nowMillis = now
         )
 
-        if (isTimerActive) {
-            startTicker()
-        } else {
-            stopTicker()
-        }
+        if (isTimerActive) startTicker() else stopTicker()
     }
 
     private fun startTicker() {
@@ -152,17 +179,20 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         tickerJob = viewModelScope.launch {
             while (true) {
                 delay(1000)
-                val remaining = preferenceDataHelper.getRemainingTimerTime()
-                val isTimerActive = preferenceDataHelper.isTimerActive() && remaining > 0
-                val isStudyMode = preferenceDataHelper.isStudyMode()
-                val isStrictLocked = preferenceDataHelper.isStrictLocked()
+                val now = System.currentTimeMillis()
+                val remaining = preferenceDataHelper.getRemainingTimerTime(now)
+                val active = preferenceDataHelper.isTimerActive() && remaining > 0L
+                val windows = if (active) preferenceDataHelper.getBreakWindows() else emptyList()
                 _uiState.value = _uiState.value.copy(
-                    isTimerActive = isTimerActive,
+                    isTimerActive = active,
                     remainingTimeMillis = remaining,
-                    isBlocking = isStudyMode || isTimerActive,
-                    isStrictLocked = isStrictLocked
+                    isStrictLocked = preferenceDataHelper.isStrictLocked(now),
+                    breakWindows = windows,
+                    activeBreak = if (active) BreakScheduleCalculator.activeBreakAt(windows, now) else null,
+                    nextBreak = if (active) BreakScheduleCalculator.nextBreakAfter(windows, now) else null,
+                    nowMillis = now
                 )
-                if (!isTimerActive) {
+                if (!active) {
                     stopTicker()
                     break
                 }
@@ -170,7 +200,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun stopTicker() {
+    private fun stopTicker() {
         tickerJob?.cancel()
         tickerJob = null
     }
@@ -180,41 +210,67 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
-        fun provideFactory(application: Application): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
-            override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                if (modelClass.isAssignableFrom(HomeViewModel::class.java)) {
-                    @Suppress("UNCHECKED_CAST")
-                    return HomeViewModel(application) as T
+        fun provideFactory(application: Application): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    if (modelClass.isAssignableFrom(HomeViewModel::class.java)) {
+                        @Suppress("UNCHECKED_CAST")
+                        return HomeViewModel(application) as T
+                    }
+                    throw IllegalArgumentException("Unknown ViewModel class")
                 }
-                throw IllegalArgumentException("Unknown ViewModel class")
             }
-        }
     }
 }
 
 data class HomeUiState(
     val isTimerActive: Boolean = false,
     val remainingTimeMillis: Long = 0L,
-    val totalDurationMinutes: Int = 0,
-    val isBlocking: Boolean = false,
-    val isStudyMode: Boolean = false,
-    val isStrictMode: Boolean = false,
+    val totalDurationMinutes: Int = 60,
+    val selectedTotalMinutes: Int = 60,
+    val isStrictMode: Boolean = true,
     val isStrictLocked: Boolean = false,
-    val lockedApps: Int = 0,
-    val unlockedApps: Int = 0
+    val blockedAppsCount: Int = 0,
+    val studyAppsCount: Int = 0,
+    val breakWindows: List<BreakWindow> = emptyList(),
+    val activeBreak: BreakWindow? = null,
+    val nextBreak: BreakWindow? = null,
+    val nowMillis: Long = 0L
 ) {
     val timerDisplay: String
         get() {
-            val totalSeconds = (remainingTimeMillis / 1000).coerceAtLeast(0)
-            val minutes = (totalSeconds / 60)
-            val seconds = totalSeconds % 60
-            return String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds)
+            val targetMillis = if (activeBreak != null) {
+                (activeBreak.endMillis - nowMillis).coerceAtLeast(0L)
+            } else if (isTimerActive) {
+                remainingTimeMillis
+            } else {
+                selectedTotalMinutes * 60_000L
+            }
+            val totalSeconds = (targetMillis / 1000L).coerceAtLeast(0L)
+            val hours = totalSeconds / 3600L
+            val minutes = (totalSeconds % 3600L) / 60L
+            val seconds = totalSeconds % 60L
+            return if (hours > 0) {
+                String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+            } else {
+                String.format(Locale.US, "%02d:%02d", minutes, seconds)
+            }
         }
 
-    val blockingStatusLabel: String
-        get() = when {
-            isTimerActive -> "Timer Active"
-            isStudyMode -> "Study Mode Active"
-            else -> "Inactive"
+    val nextBreakCountdownLabel: String?
+        get() {
+            val nb = nextBreak ?: return null
+            val mins = ((nb.startMillis - nowMillis) / 60_000L).coerceAtLeast(0L)
+            val h = mins / 60L
+            val m = mins % 60L
+            val inText = if (h > 0) "${h}h ${m}m" else "${m}m"
+            return "Next break: ${nb.durationMinutes}m in $inText"
+        }
+
+    val progress: Float
+        get() {
+            if (!isTimerActive || totalDurationMinutes <= 0) return 0f
+            val totalMillis = totalDurationMinutes * 60_000f
+            return (remainingTimeMillis.toFloat() / totalMillis).coerceIn(0f, 1f)
         }
 }

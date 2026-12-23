@@ -5,14 +5,19 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
-    <!-- (Optional) If targeting Android 11+ and enumerating all launchable apps, prefer queries instead of QUERY_ALL_PACKAGES permission -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -35,6 +40,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:label="@string/app_name"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.DisciplinedMinds">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -42,7 +48,25 @@
             </intent-filter>
         </activity>
 
-        <!-- Foreground service monitoring currently active app to enforce study / focus blocking -->
+        <!-- Full-screen Alarm Ringing screen -->
+        <activity
+            android:name=".alarm.AlarmRingingActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/Theme.DisciplinedMinds" />
+
+        <!-- YouTube / Distraction Budget & Study Apps Switcher Popup -->
+        <activity
+            android:name=".distraction.DistractionPopupActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.DisciplinedMinds" />
+
+        <!-- Foreground service monitoring active apps to enforce blocking -->
         <service
             android:name=".applist.service.AppBlockService"
             android:exported="false"
@@ -52,7 +76,7 @@
                 android:value="User-started study focus timer and app blocking" />
         </service>
 
-        <!-- Foreground service tracking the countdown timer -->
+        <!-- Foreground service tracking focus countdown timer & auto-break windows -->
         <service
             android:name=".timer.service.TimerService"
             android:exported="false"
@@ -62,7 +86,13 @@
                 android:value="User-started study focus timer and app blocking" />
         </service>
 
-        <!-- Notification listener used to suppress notifications from blocked apps while focus is active -->
+        <!-- Foreground service playing alarm ringtone, fade-in, vibration, and TTS readout -->
+        <service
+            android:name=".alarm.AlarmRingingService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Notification listener silencing notifications during Strict Mode (except calls) -->
         <service
             android:name=".applist.service.NotificationService"
             android:exported="false"
@@ -72,7 +102,7 @@
             </intent-filter>
         </service>
 
-        <!-- Accessibility service for YouTube content monitoring -->
+        <!-- Accessibility service for distraction budget popup -->
         <service
             android:name=".youtube.YouTubeMonitorService"
             android:exported="false"
@@ -91,8 +121,19 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <!-- Ensure services and schedules restart after app update -->
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".alarm.AlarmReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.bhavyam.studyfocus.ACTION_TRIGGER_ALARM" />
+                <action android:name="com.bhavyam.studyfocus.ACTION_TRIGGER_BREAK_START" />
+                <action android:name="com.bhavyam.studyfocus.ACTION_TRIGGER_BREAK_END" />
+                <action android:name="com.bhavyam.studyfocus.ACTION_TRIGGER_SESSION_END" />
             </intent-filter>
         </receiver>
 

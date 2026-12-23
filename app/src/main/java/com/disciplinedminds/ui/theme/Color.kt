@@ -2,17 +2,30 @@ package com.disciplinedminds.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val PrimaryBlue = Color(0xFFDC2626)
-val SecondaryGreen = Color(0xFF698731)
-val TertiaryAmber = Color(0xFFFED743)
-val SurfaceVariantLight = Color(0xFFF2F4F7)
-val BackgroundLight = Color(0xFFFAFAFA)
-val TextOnSurfaceLight = Color(0xFF1F2933)
-val ErrorRed = Color(0xFFC72128)
+// Light sky-blue / pastel design palette (matching Apps to Block reference style)
+val SkyBackground = Color(0xFFEDF7FF)
+val SkyBackgroundSoft = Color(0xFFF6FBFF)
+val SkySurface = Color(0xFFFFFFFF)
+val SkySurfaceVariant = Color(0xFFE0F2FE)
+val SkyBorder = Color(0xFFD6ECFA)
+val SkyPrimary = Color(0xFF0EA5E9)
+val SkyPrimaryDeep = Color(0xFF0284C7)
+val SkySecondary = Color(0xFF38BDF8)
+val SkyChipBg = Color(0xFFE6F4FE)
+val SkyTextPrimary = Color(0xFF0F172A)
+val SkyTextSecondary = Color(0xFF64748B)
+val SkySuccessBg = Color(0xFFDCFCE7)
+val SkySuccessText = Color(0xFF15803D)
+val SkyDangerBg = Color(0xFFFEE2E2)
+val SkyDangerText = Color(0xFFDC2626)
+val SkyWarningBg = Color(0xFFFEF3C7)
+val SkyWarningText = Color(0xFFB45309)
 
-val PrimaryBlueDark = Color(0xFFEF4444)
-val BackgroundDark = Color(0xFF111827)
-val SurfaceDark = Color(0xFF1F2933)
-val SurfaceVariantDark = Color(0xFF243447)
-val TextOnSurfaceDark = Color(0xFFE5E7EB)
-val ErrorRedDark = Color(0xFFFF6B6B)
+// Legacy token aliases kept for compatibility
+val PrimaryBlue = SkyPrimary
+val SecondaryGreen = SkySuccessText
+val TertiaryAmber = SkyWarningText
+val SurfaceVariantLight = SkySurfaceVariant
+val BackgroundLight = SkyBackground
+val TextOnSurfaceLight = SkyTextPrimary
+val ErrorRed = SkyDangerText
