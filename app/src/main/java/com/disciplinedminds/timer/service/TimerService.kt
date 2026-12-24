@@ -169,7 +169,7 @@ class TimerService : Service() {
                 val inBreak = activeBreak != null
                 if (inBreak != lastWasInBreak) {
                     lastWasInBreak = inBreak
-                    if (inBreak && activeBreak != null) {
+                    if (activeBreak != null) {
                         NotificationController.pauseForBreak(this@TimerService)
                         com.disciplinedminds.reels.BreakGate.pauseUntil(this@TimerService, activeBreak.endMillis)
                     } else {

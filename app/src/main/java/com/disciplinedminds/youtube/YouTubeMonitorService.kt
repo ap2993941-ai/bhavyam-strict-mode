@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Reels/Shorts/18+ detection logic adapted from Curbox (https://github.com/curbox-app/curbox-android)
-// and reels-blocker, integrated into BHAVYAM Focus.
+// Reels/Shorts/18+/Split-screen/Website detection adapted from Curbox, reels-blocker,
+// and Bhavyam-v14 (ShortsGuard), unified inside BHAVYAM Focus.
 package com.disciplinedminds.youtube
 
 import android.accessibilityservice.AccessibilityService
@@ -10,20 +10,27 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.disciplinedminds.distraction.DistractionPopupActivity
 import com.disciplinedminds.focus.AppClassifier
+import com.disciplinedminds.guard.GUARD_TARGETS
+import com.disciplinedminds.guard.GuardRewards
+import com.disciplinedminds.guard.GuardRulesStore
+import com.disciplinedminds.guard.ShortVideoTarget
 import com.disciplinedminds.pref.PreferenceDataHelper
 import com.disciplinedminds.reels.BreakGate
 import com.disciplinedminds.reels.Bucket
@@ -33,26 +40,32 @@ import kotlin.math.min
 
 /**
  * Unified Accessibility Service combining:
- * 1. Always-on 18+ content blocking (supported browsers + YouTube titles — NEVER paused, even in breaks).
- * 2. Daily limits for Instagram, non-study YouTube, and YouTube Shorts / Facebook Reels (paused during Strict breaks).
- * 3. Study-video detection on YouTube (awards points & logs study minutes).
- * 4. Existing distraction time-budget popup + 1-tap Study Apps switcher.
+ * 1. Always-on 18+ content blocking (Chrome, Brave, Edge, Samsung Internet, Firefox + YouTube titles).
+ * 2. Custom website blocking (skipped while URL bar is focused).
+ * 3. Split-screen & floating window / PiP blocking for limited & short-video apps.
+ * 4. Per-app daily limits + 5-hour/day (35h/week) smart weekly cap tracking.
+ * 5. Expanded short-video targets (YT Videos/Shorts, Snapchat Spotlight, FB Reels, TikTok, Moj, Josh).
+ * 6. Daily Instagram / non-study YouTube / Shorts+FB Reels limits with YouTube study detection.
+ * 7. Daily clean-day coin & streak rewards.
+ * 8. Existing distraction time-budget popup + 1-tap Study Apps switcher.
  */
 class YouTubeMonitorService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var preferenceHelper: PreferenceDataHelper
     private val store by lazy { ReelsLimitStore(this) }
+    private val guardRules by lazy { GuardRulesStore(this) }
 
     private var studying = false
     private var dialogView: View? = null
     private var lastPopupPackage = ""
     private var lastPopupTimeMillis = 0L
+    private var lastActionElapsed = 0L
 
     private val hideDialog = Runnable { removeDialog() }
     private val tick = object : Runnable {
         override fun run() {
-            checkReelsAndAdult()
+            checkAll()
             handler.postDelayed(this, STEP_SECONDS * 1000L)
         }
     }
@@ -82,13 +95,14 @@ class YouTubeMonitorService : AccessibilityService() {
                 preferenceHelper.getRemainingTimerTime() > 0)) && !preferenceHelper.isInBreak()
         if (isBlockingNow && preferenceHelper.isBlocked(pkg)) return
 
-        // Skip budget popup if daily limit is already exceeded (Reels blocker will block it)
+        // Skip budget popup if daily limit is already exceeded
         val bucket = when (pkg) {
             INSTAGRAM -> Bucket.INSTA
             YOUTUBE -> Bucket.YOUTUBE
             else -> null
         }
         if (bucket != null && store.isOver(bucket)) return
+        if (guardRules.appBlockReason(pkg) != null) return
 
         // If user already picked a budget that hasn't expired, let them watch
         if (preferenceHelper.hasActiveBudget(pkg)) return
@@ -109,20 +123,34 @@ class YouTubeMonitorService : AccessibilityService() {
         }
     }
 
-    private fun checkReelsAndAdult() {
+    private fun checkAll() {
         try {
             store.rollDay()
+            GuardRewards.evaluateDaily(guardRules)
             val pm = getSystemService(PowerManager::class.java) ?: return
             if (!pm.isInteractive) return
+
+            // 1. Split-screen / floating window anti-bypass for limited or short-video apps
+            if (checkSplitOrFloatingWindow()) return
+
             val root = rootInActiveWindow ?: return
             val pkg = root.packageName?.toString() ?: return
+            if (pkg == packageName || preferenceHelper.isSilentlyProtected(pkg)) return
 
-            // 18+ blocking is checked FIRST and is NEVER paused, not even during a break.
+            // 2. Always-on 18+ blocking + custom blocked websites (never paused, even in breaks)
             val urlId = BROWSERS[pkg]
             if (urlId != null) {
-                val url = findOnScreen(root, "$pkg:id/$urlId")?.text?.toString().orEmpty()
-                if (Detect.isAdult(url)) {
-                    block(GLOBAL_ACTION_BACK, "18+ content blocked")
+                val bar = findOnScreen(root, "$pkg:id/$urlId")
+                if (bar != null && !bar.isFocused) {
+                    val urlText = bar.text?.toString().orEmpty()
+                    if (Detect.isAdult(urlText)) {
+                        blockWithOverlay(GLOBAL_ACTION_BACK, "18+ content blocked", markHit = true)
+                        return
+                    }
+                    if (guardRules.isSiteBlocked(urlText)) {
+                        blockWithOverlay(GLOBAL_ACTION_BACK, "Website blocked", markHit = true)
+                        return
+                    }
                 }
                 return
             }
@@ -133,23 +161,46 @@ class YouTubeMonitorService : AccessibilityService() {
                 player = findOnScreen(root, "$YOUTUBE:id/watch_player")
                 player?.let { title = textBelow(root, bounds(it).bottom) }
                 if (Detect.isAdult(title)) {
-                    block(GLOBAL_ACTION_HOME, "18+ content blocked")
+                    blockWithOverlay(GLOBAL_ACTION_HOME, "18+ content blocked", markHit = true)
                     return
                 }
             }
 
-            // Pause daily Reels/Shorts/Insta/YouTube limits during Strict Mode breaks
+            // Pause daily limits during Strict Mode break windows
             if (BreakGate.isPaused(this) || preferenceHelper.isInBreak()) return
 
+            // 3. Per-app daily limit & 5h/day weekly cap check
+            val isYouTubeStudying = pkg == YOUTUBE && player != null && isYouTubeStudy(title)
+            if (guardRules.appLimitMinutes(pkg) > 0 && !isYouTubeStudying) {
+                val reason = guardRules.appBlockReason(pkg)
+                if (reason != null) {
+                    blockWithOverlay(GLOBAL_ACTION_HOME, reason, markHit = true)
+                    return
+                }
+                guardRules.tickApp(pkg, STEP_SECONDS)
+            }
+
+            // 4. Expanded short-video targets (Snapchat Spotlight, TikTok, Moj, Josh, FB Reels, YT Shorts)
+            val matchedTarget = findActiveTarget(root, pkg, isYouTubeStudying)
+            if (matchedTarget != null) {
+                if (guardRules.isTargetOver(matchedTarget)) {
+                    guardRules.addTargetBlock(matchedTarget)
+                    val action = if (matchedTarget.viewId == null) GLOBAL_ACTION_HOME else GLOBAL_ACTION_BACK
+                    blockWithOverlay(action, "${matchedTarget.name}: daily limit reached", markHit = true)
+                    return
+                } else if (guardRules.targetLimitMinutes(matchedTarget) > 0) {
+                    guardRules.tickTarget(matchedTarget, STEP_SECONDS)
+                }
+            }
+
+            // 5. Daily Reels/Insta/YouTube bucket limits & study points
             val bucket = when (pkg) {
                 INSTAGRAM -> Bucket.INSTA
                 FACEBOOK -> if (isFacebookReel(root)) Bucket.SHORTS else return
                 YOUTUBE -> when {
                     findOnScreen(root, "$YOUTUBE:id/reel_recycler") != null -> Bucket.SHORTS
                     player != null -> {
-                        // Full-screen hides the title, so keep the last classification.
-                        if (title.isNotBlank()) studying = Detect.isStudy(title)
-                        if (studying) {
+                        if (isYouTubeStudying) {
                             store.addStudy(STEP_SECONDS)
                             return
                         }
@@ -162,16 +213,88 @@ class YouTubeMonitorService : AccessibilityService() {
 
             if (store.isOver(bucket)) {
                 val action = if (bucket == Bucket.SHORTS) GLOBAL_ACTION_BACK else GLOBAL_ACTION_HOME
-                block(action, "${bucket.label}: aaj ka limit khatam. Raat 12 baje ke baad khulega.")
+                blockWithOverlay(
+                    action,
+                    "${bucket.label}: aaj ka limit khatam. Raat 12 baje ke baad khulega.",
+                    markHit = true
+                )
             } else {
                 store.add(bucket, STEP_SECONDS)
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error during reels/adult check", e)
+            Log.e(TAG, "Error during unified accessibility check", e)
         }
     }
 
-    private fun block(action: Int, message: String) {
+    private fun isYouTubeStudy(title: String): Boolean {
+        if (title.isNotBlank()) studying = Detect.isStudy(title)
+        return studying
+    }
+
+    private fun findActiveTarget(
+        root: AccessibilityNodeInfo,
+        pkg: String,
+        isYouTubeStudying: Boolean
+    ): ShortVideoTarget? {
+        return GUARD_TARGETS
+            .filter { it.pkg == pkg && guardRules.isTargetEnabled(it) }
+            .sortedBy { it.isVideo } // Check Shorts before normal video player
+            .firstOrNull { target ->
+                val visible = isTargetVisible(root, target)
+                visible && !(target.isVideo && isYouTubeStudying)
+            }
+    }
+
+    private fun isTargetVisible(root: AccessibilityNodeInfo, t: ShortVideoTarget): Boolean {
+        val id = t.viewId ?: return true
+        if (id.startsWith("tab:")) {
+            val label = id.removePrefix("tab:")
+            return root.findAccessibilityNodeInfosByText(label).any { it.isVisibleToUser && it.isSelected } ||
+                isFacebookReel(root)
+        }
+        return root.findAccessibilityNodeInfosByViewId("${t.pkg}:id/$id").any { it.isVisibleToUser }
+    }
+
+    private fun checkSplitOrFloatingWindow(): Boolean {
+        val blockSplit = guardRules.isSplitScreenBlocked()
+        val blockFloat = guardRules.isFloatingWindowBlocked()
+        if (!blockSplit && !blockFloat) return false
+        if (BreakGate.isPaused(this) || preferenceHelper.isInBreak()) return false
+
+        val screen = resources.displayMetrics
+        val appWindows = try {
+            windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        } catch (_: Exception) {
+            return false
+        }
+
+        for (w in appWindows) {
+            val pkg = w.root?.packageName?.toString() ?: continue
+            if (pkg == packageName || preferenceHelper.isSilentlyProtected(pkg)) continue
+            val isMonitored = guardRules.appLimitMinutes(pkg) > 0 ||
+                GUARD_TARGETS.any { it.pkg == pkg && guardRules.isTargetEnabled(it) } ||
+                preferenceHelper.isBlocked(pkg)
+            if (!isMonitored) continue
+
+            val rect = Rect().also { w.getBoundsInScreen(it) }
+            val isSmall = rect.width() < screen.widthPixels * 0.9 || rect.height() < screen.heightPixels * 0.7
+            val isPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) w.isInPictureInPictureMode else false
+            val splitHit = appWindows.size > 1 && blockSplit
+            val floatHit = (isSmall || isPip) && blockFloat
+
+            if (splitHit || floatHit) {
+                blockWithOverlay(GLOBAL_ACTION_HOME, "Split screen / floating window blocked", markHit = false)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun blockWithOverlay(action: Int, message: String, markHit: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastActionElapsed < 1500L) return
+        lastActionElapsed = now
+        if (markHit) GuardRewards.markLimitHit(guardRules)
         performGlobalAction(action)
         preferenceHelper.incrementBlockedAttempts()
         showPastelDialog(message)
@@ -195,7 +318,6 @@ class YouTubeMonitorService : AccessibilityService() {
         return out.toString()
     }
 
-    // Facebook has no stable view IDs, so reels are recognized by page layout shape.
     private fun isFacebookReel(root: AccessibilityNodeInfo): Boolean {
         val screen = resources.displayMetrics
         val queue = ArrayDeque<AccessibilityNodeInfo>()
@@ -322,7 +444,8 @@ class YouTubeMonitorService : AccessibilityService() {
             "com.android.chrome" to "url_bar",
             "com.brave.browser" to "url_bar",
             "com.microsoft.emmx" to "url_bar",
-            "com.sec.android.app.sbrowser" to "location_bar_edit_text"
+            "com.sec.android.app.sbrowser" to "location_bar_edit_text",
+            "org.mozilla.firefox" to "mozac_browser_toolbar_url_view"
         )
         private const val INSTAGRAM = "com.instagram.android"
         private const val YOUTUBE = "com.google.android.youtube"

@@ -115,6 +115,7 @@ class MainActivity : ComponentActivity() {
                 val breakAlarmSettings by alarmViewModel.breakAlarmSettings.collectAsStateWithLifecycle()
                 val stats by statsViewModel.stats.collectAsStateWithLifecycle()
                 val reelsStats by statsViewModel.reels.collectAsStateWithLifecycle()
+                val guardState by statsViewModel.guard.collectAsStateWithLifecycle()
 
                 val navController = rememberNavController()
                 val postNotifLauncher = rememberLauncherForActivityResult(
@@ -287,9 +288,24 @@ class MainActivity : ComponentActivity() {
                                 StatsScreen(
                                     stats = stats,
                                     reels = reelsStats,
+                                    guard = guardState,
                                     onUpdateReelsLimit = { bucket, mins ->
                                         statsViewModel.updateReelsLimit(bucket, mins)
-                                    }
+                                    },
+                                    onApplyWeeklyPlan = { statsViewModel.applyWeekly5hPlan() },
+                                    onToggleSplitBlock = { statsViewModel.setSplitScreenBlocked(it) },
+                                    onToggleFloatBlock = { statsViewModel.setFloatingWindowBlocked(it) },
+                                    onToggleTarget = { t, en -> statsViewModel.setTargetEnabled(t, en) },
+                                    onUpdateTargetLimit = { t, m -> statsViewModel.setTargetLimitMinutes(t, m) },
+                                    onAddBlockedSite = { statsViewModel.addBlockedSite(it) },
+                                    onRemoveBlockedSite = { statsViewModel.removeBlockedSite(it) },
+                                    onAddPrize = { statsViewModel.addPrize(it) },
+                                    onClaimPrize = { statsViewModel.claimPrize(it) },
+                                    onRedeemBonus = { statsViewModel.redeemBonusFiveMinutes(it) },
+                                    selectableApps = { statsViewModel.getSelectableApps() },
+                                    getAppLimit = { statsViewModel.getAppLimitMinutes(it) },
+                                    getAppUsed = { statsViewModel.getAppUsedMinutes(it) },
+                                    onSetAppLimit = { pkg, mins -> statsViewModel.setAppLimitMinutes(pkg, mins) }
                                 )
                             }
                         }
@@ -337,6 +353,10 @@ class MainActivity : ComponentActivity() {
         com.disciplinedminds.reels.ReelsLimitStore(this).apply {
             rollDay()
             autoSetLimits()
+        }
+        val guardRules = com.disciplinedminds.guard.GuardRulesStore(this)
+        if (!guardRules.isPlanned() && com.disciplinedminds.utils.StringUtils.isAccessGranted(this)) {
+            com.disciplinedminds.guard.WeeklyLimitPlanner.applyWeeklyPlan(this)
         }
         permissionViewModel.refreshPermissions()
         homeViewModel.refreshState()
