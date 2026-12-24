@@ -136,6 +136,6 @@ bhavyam-strict-mode/
 
 ---
 
-## 📄 License
+## 📄 License & Attribution
 
-This project is open-source. Feel free to modify and adapt it for personal productivity and learning.
+Licensed under **GPL-3.0-or-later** (see [LICENSE](LICENSE)). The Reels/Shorts/YouTube study & 18+ detection logic is adapted from `reels-blocker` and [Curbox](https://github.com/curbox-app/curbox-android).

@@ -114,6 +114,7 @@ class MainActivity : ComponentActivity() {
                 val alarms by alarmViewModel.alarms.collectAsStateWithLifecycle()
                 val breakAlarmSettings by alarmViewModel.breakAlarmSettings.collectAsStateWithLifecycle()
                 val stats by statsViewModel.stats.collectAsStateWithLifecycle()
+                val reelsStats by statsViewModel.reels.collectAsStateWithLifecycle()
 
                 val navController = rememberNavController()
                 val postNotifLauncher = rememberLauncherForActivityResult(
@@ -283,7 +284,13 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             composable(Screen.Stats.route) {
-                                StatsScreen(stats = stats)
+                                StatsScreen(
+                                    stats = stats,
+                                    reels = reelsStats,
+                                    onUpdateReelsLimit = { bucket, mins ->
+                                        statsViewModel.updateReelsLimit(bucket, mins)
+                                    }
+                                )
                             }
                         }
                     }
@@ -327,6 +334,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.disciplinedminds.reels.ReelsLimitStore(this).apply {
+            rollDay()
+            autoSetLimits()
+        }
         permissionViewModel.refreshPermissions()
         homeViewModel.refreshState()
         appLockViewModel.loadApplications()

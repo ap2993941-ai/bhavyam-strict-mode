@@ -140,6 +140,7 @@ class TimerService : Service() {
         timer = null
         AlarmScheduler.cancelBreakAndSessionAlarms(this)
         NotificationController.restorePreviousFilter(this)
+        com.disciplinedminds.reels.BreakGate.clear(this)
         preferenceDataHelper.setTimerActive(false)
         preferenceDataHelper.setTimerBlockingEnabled(false)
         preferenceDataHelper.setStrictSession(false)
@@ -164,12 +165,15 @@ class TimerService : Service() {
                 }
 
                 // Track automatic break transitions for 3h-10h Strict sessions
-                val inBreak = preferenceDataHelper.isInBreak(now)
+                val activeBreak = preferenceDataHelper.getActiveBreak(now)
+                val inBreak = activeBreak != null
                 if (inBreak != lastWasInBreak) {
                     lastWasInBreak = inBreak
-                    if (inBreak) {
+                    if (inBreak && activeBreak != null) {
                         NotificationController.pauseForBreak(this@TimerService)
+                        com.disciplinedminds.reels.BreakGate.pauseUntil(this@TimerService, activeBreak.endMillis)
                     } else {
+                        com.disciplinedminds.reels.BreakGate.clear(this@TimerService)
                         val completed = BreakScheduleCalculator.completedBreaksCount(
                             preferenceDataHelper.getBreakWindows(),
                             now
@@ -193,6 +197,7 @@ class TimerService : Service() {
     private fun timerExpired() {
         if (!preferenceDataHelper.isTimerActive() && preferenceDataHelper.getRemainingTimerTime() <= 0L) {
             NotificationController.restorePreviousFilter(this)
+            com.disciplinedminds.reels.BreakGate.clear(this)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
@@ -218,6 +223,7 @@ class TimerService : Service() {
 
         AlarmScheduler.cancelBreakAndSessionAlarms(this)
         NotificationController.restorePreviousFilter(this)
+        com.disciplinedminds.reels.BreakGate.clear(this)
         preferenceDataHelper.setTimerActive(false)
         preferenceDataHelper.setTimerBlockingEnabled(false)
         preferenceDataHelper.setStrictSession(false)

@@ -19,7 +19,7 @@
     <string name="blocked_overlay_close">Back to Home</string>
     <string name="default_motivational_quote">Small focused steps build extraordinary results.</string>
 
-    <string name="youtube_accessibility_description">Detects distraction apps to offer a time budget prompt and 1-tap Study Apps switcher.</string>
+    <string name="youtube_accessibility_description">Daily limits for Instagram, non-study YouTube and Shorts/Reels, distraction budget popup, and always-on 18+ blocking. All detection runs on-device.</string>
     <string name="alarm_channel_name">Alarms &amp; Break Alerts</string>
     <string name="alarm_dismiss">Dismiss</string>
     <string name="alarm_snooze">Snooze</string>

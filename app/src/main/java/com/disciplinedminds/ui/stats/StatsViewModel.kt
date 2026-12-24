@@ -6,14 +6,22 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.disciplinedminds.focus.FocusStatsSnapshot
 import com.disciplinedminds.pref.PreferenceDataHelper
+import com.disciplinedminds.reels.Bucket
+import com.disciplinedminds.reels.ReelsLimitStore
+import com.disciplinedminds.reels.ReelsSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 class StatsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val preferenceHelper = PreferenceDataHelper.getInstance(application)
+    private val reelsStore = ReelsLimitStore(application)
+
     private val _stats = MutableStateFlow(FocusStatsSnapshot())
     val stats: StateFlow<FocusStatsSnapshot> = _stats
+
+    private val _reels = MutableStateFlow(ReelsSnapshot())
+    val reels: StateFlow<ReelsSnapshot> = _reels
 
     init {
         refresh()
@@ -21,6 +29,12 @@ class StatsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refresh() {
         _stats.value = preferenceHelper.getStatsSnapshot()
+        _reels.value = reelsStore.snapshot()
+    }
+
+    fun updateReelsLimit(bucket: Bucket, minutes: Int) {
+        reelsStore.setLimitMinutes(bucket, minutes)
+        _reels.value = reelsStore.snapshot()
     }
 
     companion object {

@@ -21,17 +21,31 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Coffee
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,6 +57,8 @@ import androidx.compose.ui.unit.sp
 import com.disciplinedminds.focus.BreakScheduleCalculator
 import com.disciplinedminds.focus.FocusSessionRecord
 import com.disciplinedminds.focus.FocusStatsSnapshot
+import com.disciplinedminds.reels.Bucket
+import com.disciplinedminds.reels.ReelsSnapshot
 import com.disciplinedminds.ui.theme.SkyBackground
 import com.disciplinedminds.ui.theme.SkyBorder
 import com.disciplinedminds.ui.theme.SkyChipBg
@@ -52,17 +68,25 @@ import com.disciplinedminds.ui.theme.SkySuccessBg
 import com.disciplinedminds.ui.theme.SkySuccessText
 import com.disciplinedminds.ui.theme.SkyTextPrimary
 import com.disciplinedminds.ui.theme.SkyTextSecondary
+import com.disciplinedminds.ui.theme.SkyWarningBg
+import com.disciplinedminds.ui.theme.SkyWarningText
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * Clean pastel sky-blue Stats tab (no My Tree / no plant UI).
- * Shows total focus minutes, completed sessions, break adherence,
- * blocked attempts, and Study App switches vs distraction budget used.
+ * Pastel sky-blue Stats tab (exact existing layout) + Reels & Daily Limits card
+ * (18+ shield status, Instagram / YouTube non-study / Shorts + FB Reels daily limits,
+ * study minutes, points, and daily streak).
  */
 @Composable
-fun StatsScreen(stats: FocusStatsSnapshot) {
+fun StatsScreen(
+    stats: FocusStatsSnapshot,
+    reels: ReelsSnapshot = ReelsSnapshot(),
+    onUpdateReelsLimit: (Bucket, Int) -> Unit = { _, _ -> }
+) {
+    var showLimitsDialog by remember { mutableStateOf(false) }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -130,6 +154,14 @@ fun StatsScreen(stats: FocusStatsSnapshot) {
                     modifier = Modifier.weight(1f)
                 )
             }
+        }
+
+        // Reels, Shorts, YouTube Study & 18+ Shield Card (matching existing pastel style)
+        item {
+            ReelsLimitsCard(
+                reels = reels,
+                onEditLimits = { showLimitsDialog = true }
+            )
         }
 
         // Break Adherence Card
@@ -293,6 +325,268 @@ fun StatsScreen(stats: FocusStatsSnapshot) {
         }
 
         item { Spacer(modifier = Modifier.height(16.dp)) }
+    }
+
+    if (showLimitsDialog) {
+        ReelsLimitsDialog(
+            reels = reels,
+            onDismiss = { showLimitsDialog = false },
+            onSave = { insta, yt, shorts ->
+                onUpdateReelsLimit(Bucket.INSTA, insta)
+                onUpdateReelsLimit(Bucket.YOUTUBE, yt)
+                onUpdateReelsLimit(Bucket.SHORTS, shorts)
+                showLimitsDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun ReelsLimitsCard(
+    reels: ReelsSnapshot,
+    onEditLimits: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, SkyBorder, RoundedCornerShape(22.dp)),
+        shape = RoundedCornerShape(22.dp),
+        color = Color.White,
+        shadowElevation = 1.dp
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Reels & Daily Limits",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SkyTextPrimary
+                    )
+                    Text(
+                        text = "Resets automatically at 12:00 AM",
+                        fontSize = 11.sp,
+                        color = SkyTextSecondary
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(color = SkySuccessBg, shape = RoundedCornerShape(50)) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = SkySuccessText,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "18+ Shield",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SkySuccessText
+                            )
+                        }
+                    }
+                    TextButton(onClick = onEditLimits) {
+                        Text("Edit", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = SkyPrimaryDeep)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Points, streak, and YouTube study minutes strip
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ReelsMiniStat("Points", "${reels.points}", modifier = Modifier.weight(1f))
+                ReelsMiniStat("Streak", "${reels.streakDays}d", modifier = Modifier.weight(1f))
+                ReelsMiniStat("YT Study", "${reels.studyMinutesToday}m", modifier = Modifier.weight(1f))
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            DailyLimitRow(
+                label = Bucket.INSTA.label,
+                usedMin = reels.instaUsedMinutes,
+                limitMin = reels.instaLimitMinutes
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            DailyLimitRow(
+                label = Bucket.YOUTUBE.label,
+                usedMin = reels.youtubeUsedMinutes,
+                limitMin = reels.youtubeLimitMinutes
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            DailyLimitRow(
+                label = Bucket.SHORTS.label,
+                usedMin = reels.shortsUsedMinutes,
+                limitMin = reels.shortsLimitMinutes
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReelsMiniStat(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        color = SkyChipBg,
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = value,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = SkyPrimaryDeep
+            )
+            Text(
+                text = label,
+                fontSize = 11.sp,
+                color = SkyTextSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun DailyLimitRow(label: String, usedMin: Int, limitMin: Int) {
+    val isOver = usedMin >= limitMin
+    val progress = if (limitMin > 0) (usedMin.toFloat() / limitMin.toFloat()).coerceIn(0f, 1f) else 1f
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = label,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SkyTextPrimary
+                )
+                if (isOver) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = "Limit reached",
+                        tint = SkyWarningText,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+            Text(
+                text = "$usedMin / $limitMin min",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isOver) SkyWarningText else SkyTextSecondary
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(7.dp)
+                .clip(RoundedCornerShape(8.dp)),
+            color = if (isOver) SkyWarningText else SkyPrimary,
+            trackColor = if (isOver) SkyWarningBg else SkyChipBg
+        )
+    }
+}
+
+@Composable
+private fun ReelsLimitsDialog(
+    reels: ReelsSnapshot,
+    onDismiss: () -> Unit,
+    onSave: (insta: Int, yt: Int, shorts: Int) -> Unit
+) {
+    var insta by remember { mutableIntStateOf(reels.instaLimitMinutes) }
+    var yt by remember { mutableIntStateOf(reels.youtubeLimitMinutes) }
+    var shorts by remember { mutableIntStateOf(reels.shortsLimitMinutes) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color.White,
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Text("Edit Daily Limits", fontWeight = FontWeight.Bold, color = SkyTextPrimary)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LimitStepperRow(Bucket.INSTA.label, insta) { insta = it }
+                LimitStepperRow(Bucket.YOUTUBE.label, yt) { yt = it }
+                LimitStepperRow(Bucket.SHORTS.label, shorts) { shorts = it }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(insta, yt, shorts) },
+                colors = ButtonDefaults.buttonColors(containerColor = SkyPrimary),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Save", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = SkyTextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun LimitStepperRow(label: String, value: Int, onChange: (Int) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(SkyBackground)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = SkyTextPrimary,
+            modifier = Modifier.weight(1f)
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = { if (value > 5) onChange(value - 5) },
+                modifier = Modifier.size(30.dp)
+            ) {
+                Icon(Icons.Rounded.Remove, contentDescription = "Less", tint = SkyPrimaryDeep, modifier = Modifier.size(16.dp))
+            }
+            Text(
+                text = "${value}m",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = SkyTextPrimary
+            )
+            IconButton(
+                onClick = { if (value < 120) onChange(value + 5) },
+                modifier = Modifier.size(30.dp)
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = "More", tint = SkyPrimaryDeep, modifier = Modifier.size(16.dp))
+            }
+        }
     }
 }
 
